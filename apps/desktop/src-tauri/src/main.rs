@@ -166,6 +166,14 @@ fn main() {
         if let RunEvent::Reopen { .. } = ev {
             open_console(app);
         }
+        // The app lives in the tray: losing its last window (`follow_core_port` destroys and
+        // reopens the console when the loop finds a core) must not end it (#771). Only an explicit
+        // exit carries a code: Quit in the tray and an update's restart.
+        if let RunEvent::ExitRequested { code, api, .. } = &ev {
+            if !exit_was_asked(*code) {
+                api.prevent_exit();
+            }
+        }
         // Closing the console window only hides it: the app lives in the tray, and the last window
         // never closes (closing would ask to quit). Quit, logout and shutdown proceed as usual.
         if let RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } = ev {
@@ -175,6 +183,12 @@ fn main() {
             }
         }
     });
+}
+
+/// Whether an exit request comes from an explicit `app.exit(code)` or `app.restart()` (it carries a
+/// code), and not from the last window going away (no code).
+fn exit_was_asked(code: Option<i32>) -> bool {
+    code.is_some()
 }
 
 /// The core loop: starts the app's own core, reads the attention and waits for changes. Runs on its
@@ -1003,7 +1017,16 @@ fn notify(app: &AppHandle, notices: &[Notice]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{count_machine_misses, link_target, LinkTarget};
+    use super::{count_machine_misses, exit_was_asked, link_target, LinkTarget};
+
+    #[test]
+    fn only_an_explicit_exit_ends_the_app() {
+        // #771: the last window going away asks to exit with no code; the app stays in the tray.
+        assert!(!exit_was_asked(None));
+        // Quit in the tray (`app.exit(0)`) and any other explicit code end it.
+        assert!(exit_was_asked(Some(0)));
+        assert!(exit_was_asked(Some(1)));
+    }
 
     #[test]
     fn links_out_of_the_ui_go_to_the_system_browser() {
