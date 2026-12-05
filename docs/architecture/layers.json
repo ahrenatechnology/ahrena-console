@@ -160,7 +160,7 @@
       },
       "runtime": {
         "layer": "application",
-        "evidence": "the managed runtime service, billing policy, contracts and auth probes (service.ts, billing-policy.ts, contracts.ts)",
+        "evidence": "the managed runtime service, billing policy, contracts, continuity claims and auth probes (service.ts, billing-policy.ts, contracts.ts, continuity.ts)",
         "mixed": "sqlite.ts and migration.ts are the SQLite adapter; billing-diagnostic-cli.ts is a CLI entry"
       },
       "settings": {
