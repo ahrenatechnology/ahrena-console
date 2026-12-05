@@ -7,7 +7,7 @@
 // | `project`   | 2 min  | the chosen Project's board (decision 0001's key and query)                |
 // | `work-projects` | 2 min | #609 the Projects of every granted organization and of the account (outside --demo) |
 // | `decisions` | 15 min | the account's repositories and the ADR/PDR index; content only on a push  |
-// | `work-queue`| 2 min  | no read: wakes the execution queue's puller after the Project read (#477) |
+// | `work-queue`| 2 min  | reads queued issues through the puller after the Project read (#477, #636) |
 //
 // One step at a time, in the order given, on the core's single GitHub queue (the steps' own services
 // enqueue their calls). A step is due at start and then `everyMs` after it last ran, ok or not. While
