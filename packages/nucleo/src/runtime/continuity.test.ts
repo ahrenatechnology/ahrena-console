@@ -13,11 +13,13 @@ function fixture(): { state: ContinuityState; request: ContinuityRequest; proof:
     proof: { account: { ...account, providerAccountId: 'account-b', profileId: 'profile-b' }, session: { ...session, providerSessionId: 'session-b', profileId: 'profile-b' }, checkout: binding.checkout, verifiedAt: 100, officialResume: false, historyVerified: false, checkpoint: binding.checkpoint },
   };
 }
+// #773/AC-1 #773/AC-2
 test('rejects forged source and foreign or unknown organizations', () => {
   const { state, request } = fixture();
   assert.deepEqual(reserveContinuity(state, { ...request, source: { ...request.source, workstream: 'foreign' } }), { ok: false, reason: 'source_mismatch' });
   for (const organizationId of ['org-b', null]) assert.equal(reserveContinuity(state, { ...request, destination: { ...request.destination, organizationId } }).ok, false);
 });
+// #773/AC-3
 test('reservation is immutable, serialized and retryable without a second launch', () => {
   const { state, request } = fixture();
   const result = reserveContinuity(state, request);
@@ -27,6 +29,7 @@ test('reservation is immutable, serialized and retryable without a second launch
   assert.deepEqual(reserveContinuity(result.state, request), { ok: false, reason: 'reconcile_required' });
   assert.equal(reserveContinuity(result.state, { ...request, id: 'other', revision: 1 }).ok, false);
 });
+// #773/AC-5 #773/AC-6 #773/AC-7 #773/AC-9
 test('fresh completion requires current fence, exact destination, new ID and delivered checkpoint', () => {
   const { state, request, proof } = fixture();
   const reserved = reserveContinuity(state, request);
@@ -41,6 +44,7 @@ test('fresh completion requires current fence, exact destination, new ID and del
   assert.equal(done.state.pending, null);
   assert.equal(completeContinuity(done.state, proof, 1, 100).ok, false);
 });
+// #773/AC-8
 test('native resume requires same ID and official history evidence', () => {
   const { state, request, proof } = fixture();
   const reserved = reserveContinuity(state, { ...request, mode: 'native' });
@@ -49,6 +53,7 @@ test('native resume requires same ID and official history evidence', () => {
   assert.equal(completeContinuity(reserved.state, native, 1, 100).ok, false);
   assert.equal(completeContinuity(reserved.state, { ...native, officialResume: true, historyVerified: true }, 1, 100).ok, true);
 });
+// #773/AC-10 #773/AC-11
 test('control workstream remains unchanged and original requires origin account', () => {
   const { state, request } = fixture();
   const control = structuredClone(state);
@@ -57,6 +62,7 @@ test('control workstream remains unchanged and original requires origin account'
   assert.deepEqual(state, control);
 });
 
+// #773/AC-4
 test('concurrent claims grant one launch only through the atomic storage seam', async () => {
   const { state, request } = fixture();
   let persisted = structuredClone(state);
