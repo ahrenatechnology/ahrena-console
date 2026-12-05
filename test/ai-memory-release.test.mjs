@@ -9,6 +9,7 @@ function fixture() {
     return [{name, browser_download_url: base + name, digest: 'sha256:' + 'a'.repeat(64)}, {name: name + '.sha256', browser_download_url: base + name + '.sha256'}];
   }) };
 }
+// #774/AC-1 #774/AC-6
 test('new stable release produces a non-promoted candidate with both architectures', () => {
   const candidate = releaseCandidate(fixture(), 'v3.5.1');
   assert.equal(candidate.version, 'v3.7.3');
@@ -17,7 +18,9 @@ test('new stable release produces a non-promoted candidate with both architectur
   assert.equal(candidate.body, undefined);
   assert.deepEqual(candidate.requiredChecks, ['published-checksums', 'archive-checksums', 'bridge-contract', 'hooks-and-lease', 'migration-and-rollback', 'organization-isolation']);
 });
+// #774/AC-2
 for (const version of ['v3.7.3', 'v3.8.0', 'v4.0.0']) test(`does not downgrade or reselect ${version}`, () => assert.equal(releaseCandidate(fixture(), version), null));
+// #774/AC-3
 for (const [name, mutate] of [
   ['prerelease', r => {r.prerelease = true;}], ['draft', r => {r.draft = true;}],
   ['invalid version', r => {r.tag_name = 'latest';}],
@@ -28,6 +31,7 @@ for (const [name, mutate] of [
   ['invalid digest', r => {r.assets[0].digest = 'sha256:abc';}],
   ['missing checksum', r => {r.assets.splice(1, 1);}],
 ]) test(`rejects ${name}`, () => {const r = fixture(); mutate(r); assert.throws(() => releaseCandidate(r, 'v3.5.1'));});
+// #774/AC-4
 test('discovery uses the official metadata endpoint and bounded request', async () => {
   let count = 0;
   const candidate = await discoverRelease('v3.5.1', async (url, options) => {
@@ -39,6 +43,7 @@ test('discovery uses the official metadata endpoint and bounded request', async 
 test('metadata failure does not become an empty successful discovery', async () => {
   await assert.rejects(discoverRelease('v3.5.1', async () => ({ok: false})), /release-discovery-failed/);
 });
+// #774/AC-5
 test('build check mode only reports candidate, never downloads or changes pin', async () => {
   const output = [];
   assert.equal(await run(['--check-release'], {discover: async current => {assert.equal(current, 'v3.5.1'); return releaseCandidate(fixture(), current);}, download: async () => {throw Error('binary download forbidden');}, log: text => output.push(JSON.parse(text))}), 0);
@@ -56,6 +61,7 @@ test('check mode reports no newer candidate explicitly', async () => {
   assert.equal(await run(['--check-release'], {discover: async () => null, log: text => {output = JSON.parse(text);}}), 0);
   assert.deepEqual(output, {currentVersion: 'v3.5.1', candidate: null});
 });
+// #774/AC-7
 test('check mode hides provider errors and does not fall through to download', async () => {
   const errors = [];
   assert.equal(await run(['--check-release'], {discover: async () => {throw Error('private upstream body');}, download: async () => assert.fail('unexpected download'), error: text => errors.push(text)}), 1);
