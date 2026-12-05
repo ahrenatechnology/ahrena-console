@@ -6,7 +6,7 @@
 // - a periodic scan, as a fallback: the watch loses events on macOS (FSEvents merges or drops
 //   notices, folders created later sometimes do not notify) and fails if the root does not exist yet.
 //
-// Cost: on start the follower loads the importer's per-file markers from the database in one query,
+// #707: on start the follower loads the importer's per-file markers from the database in one query,
 // so a restart imports only the files whose size or mtime moved since the last import. The follower
 // keeps each file's size and mtime in memory. A round only runs `stat` (on the notified paths, or on
 // all of them in a scan) and calls the importer only with the files whose `stat` changed. An idle
@@ -182,7 +182,7 @@ export function followTranscripts(options: FollowOptions): TranscriptFollower {
     }
     if (scan) {
       for (const path of known.keys()) if (!seen.has(path)) known.delete(path);
-      // Every file the scan found is now in `known` or about to be imported: the markers are spent.
+      // #707: every file the scan found is now in `known` or about to be imported: the markers are spent.
       markers = new Map();
     }
     if (changed.length === 0) return emptyReport();
@@ -239,8 +239,9 @@ export function followTranscripts(options: FollowOptions): TranscriptFollower {
       watcher?.close();
       watcher = null;
       dirty.clear();
-      markers = null;
       await current;
+      // #707: a suspended round still needs its markers until its last stat/import finishes.
+      markers = null;
     },
 
     sync() {

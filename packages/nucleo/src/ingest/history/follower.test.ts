@@ -33,7 +33,7 @@ function fixture(name: string, sessions: number) {
   return { root, files };
 }
 
-/** Counts the sessions the importer loads: it loads one per file it was handed. */
+/** #707: counts the sessions the importer loads: it loads one per file it was handed. */
 function counting(storage: StoragePort) {
   const loaded: string[] = [];
   const proxy = new Proxy(storage, {
@@ -61,7 +61,7 @@ async function restart(root: string, storage: StoragePort) {
 
 test('AC-2: a restart with the history imported reads only the files that changed', async () => {
   const { root, files } = fixture('changed', 5);
-  // A subagent transcript, so the restart also has to match a marker kept on an agent row.
+  // #707: a subagent transcript, so the restart also has to match a marker kept on an agent row.
   const subDir = join(root, '-p', sid(0), 'subagents');
   mkdirSync(subDir, { recursive: true });
   writeFileSync(join(subDir, 'agent-a1.jsonl'), line(sid(0), 'a1-1', { isSidechain: true, agentId: 'a1' }));
@@ -98,6 +98,37 @@ test('a new file and a truncated file are still imported on restart', async () =
     assert.equal(second.report.eventsAdded, 2);
     assert.equal(second.report.filesRewound, 1);
   } finally {
+    await storage.close();
+  }
+});
+
+
+test('#707: stopping during the initial stat waits for the import without invalidating its markers', async () => {
+  const { root } = fixture('stop-during-stat', 1);
+  const storage = openSqliteStorage({ path: join(tmp, 'stop-during-stat.sqlite') });
+  let stopping: Promise<void> | undefined;
+  const proxy = new Proxy(storage, {
+    get(target, prop, receiver) {
+      if (prop === 'listImportMarkers') return async () => {
+        const markers = await target.listImportMarkers();
+        // #707: stop after the marker load resumes the round, while its file stat is pending.
+        queueMicrotask(() => queueMicrotask(() => { stopping = follower.stop(); }));
+        return markers;
+      };
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  const follower = followTranscripts({ storage: proxy, root, watch: false, scanIntervalMs: 3_600_000 });
+  try {
+    const report = await follower.start();
+    assert.ok(stopping, 'the stop overlapped the initial import');
+    await stopping;
+    assert.equal(report.filesRead, 1);
+    assert.equal(follower.running, false);
+    assert.equal((await storage.getSession(sid(0)))?.id, sid(0));
+  } finally {
+    await follower.stop();
     await storage.close();
   }
 });
