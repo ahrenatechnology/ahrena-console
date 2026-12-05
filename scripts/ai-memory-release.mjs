@@ -1,4 +1,4 @@
-// Read-only release discovery. A candidate is never permission to install or run it.
+// #774: Read-only release discovery. A candidate is never permission to install or run it.
 const RELEASE_API = 'https://api.github.com/repos/akitaonrails/ai-memory/releases/latest';
 const ARCHES = ['aarch64', 'x86_64'];
 function versionParts(value) {

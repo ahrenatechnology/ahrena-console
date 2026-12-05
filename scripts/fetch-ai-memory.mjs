@@ -1,6 +1,6 @@
 // Fetch the pinned ai-memory release and verify its SHA-256 before the app build (#725).
 // Usage: node scripts/fetch-ai-memory.mjs [--arch aarch64|x86_64] [--out <folder>] (#725)
-// Metadata only: node scripts/fetch-ai-memory.mjs --check-release (does not install).
+// #774: Metadata only: node scripts/fetch-ai-memory.mjs --check-release (does not install).
 // The tarball must match the SHA-256 pinned in this file AND the release's published .sha256 (#725).
 
 import { discoverRelease } from './ai-memory-release.mjs';
@@ -67,7 +67,7 @@ async function extractMembers(tarball, work) {
 
 /** Returns the exit code: 0 on success, 1 on any failure (nothing is copied before the hash matched). */
 export async function run(argv, { download = httpDownload, discover = discoverRelease, pinned = PINNED_SHA256, log = console.log, error = console.error } = {}) {
-  // Metadata-only mode leaves the bundled pin, output directory and running server untouched.
+  // #774: Metadata-only mode leaves the bundled pin, output directory and running server untouched.
   if (argv.length === 1 && argv[0] === '--check-release') {
     try {
       const candidate = await discover(AI_MEMORY_VERSION);
