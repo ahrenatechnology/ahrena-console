@@ -42,7 +42,7 @@ export function deferredGithubAccess(current: () => GithubAccess | null): Github
     },
     fetch: (input, init) => {
       const access = current();
-      // Never fall back to global fetch: that would bypass credential rejection tracking.
+      // #636 Never fall back to global fetch: that would bypass credential rejection tracking.
       if (!access?.fetch) return Promise.reject(new GithubNotConnectedError());
       return access.fetch(input, init);
     },
