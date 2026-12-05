@@ -107,7 +107,7 @@ function run(cli: string, args: string[], env: NodeJS.ProcessEnv = {}): Run {
   return { proc, stderr: () => stderr, done };
 }
 
-/** Bound each shutdown separately so a stuck child cannot consume the whole suite deadline. */
+/** #747: bound each shutdown separately so a stuck child cannot consume the whole suite deadline. */
 async function waitForShutdown(child: Run, stage: string, timeoutMs = 10_000): Promise<Awaited<Run['done']>> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -116,9 +116,9 @@ async function waitForShutdown(child: Run, stage: string, timeoutMs = 10_000): P
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           const state = `exitCode=${child.proc.exitCode}, signalCode=${child.proc.signalCode}`;
-          // Only the direct child created by this test; never signal a PID read from the registry.
+          // #747: only the direct child created by this test; never signal a PID read from the registry.
           if (child.proc.exitCode === null && child.proc.signalCode === null) child.proc.kill('SIGKILL');
-          // An exited child may leave its pipes open in a descendant. Do not retain those handles.
+          // #747: an exited child may leave its pipes open in a descendant. Do not retain those handles.
           child.proc.stdout?.destroy();
           child.proc.stderr?.destroy();
           reject(new Error(`${stage}: child did not close within ${timeoutMs} ms (${state}); stderr: ${child.stderr().slice(-2_000)}`));
@@ -293,7 +293,7 @@ describe('shutdown diagnostics', () => {
       await assert.rejects(waitForShutdown(child, 'fixture open pipes', 50), /fixture open pipes.*exitCode=0.*signalCode=null.*fixture pipe holder/);
       assert.equal((await child.done).code, 0, 'closing the pipes preserves the direct child exit code');
     } finally {
-      // This PID came from the synthetic child we just spawned, never from a user registry.
+      // #747: this PID came from the synthetic child we just spawned, never from a user registry.
       if (isPidAlive(holderPid)) process.kill(holderPid, 'SIGKILL');
     }
   });
