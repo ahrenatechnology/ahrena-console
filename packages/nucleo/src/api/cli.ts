@@ -37,7 +37,7 @@ import { GithubGraphqlSource } from '../github/github-source.ts';
 import { SqliteCacheStore } from '../github/sqlite-cache.ts';
 import { GITHUB_CALL_LIMIT, GithubCallQueue } from '../github/call-queue.ts';
 import { InstallationRepositoryTrust } from '../github/trusted-owners.ts';
-import { chooseVault, GithubConnection, GithubNotConnectedError } from '../github/connection/index.ts';
+import { chooseVault, GithubConnection } from '../github/connection/index.ts';
 import { parseProjectEnv, PROJECT_ENV } from '../github/project-selection.ts';
 import { SqliteInstallationSettings } from '../settings/installation-settings.ts';
 import { executionLimitOf } from '../github/work-execution.ts';
@@ -109,6 +109,7 @@ import {
 } from './reprocessing.ts';
 import type { GithubAccess } from './github-access.ts';
 import { FRAMEWORK_REPO_ENV } from './framework-install.ts';
+import { deferredGithubAccess } from './github-access.ts';
 import { createCoreGithub, type CoreGithub } from './core-github.ts';
 import { readOwnerTokenFile } from './owner-auth.ts';
 import { startLocalApi, API_VERSION, type LocalApi } from './server.ts';
@@ -351,8 +352,8 @@ const githubCache = new GithubCache({ store: new SqliteCacheStore(storage.db) })
 // GitHub-backed screens, built below once the fleet exists. The work by branch takes the same credential.
 let coreGithub: CoreGithub | null = null;
 const githubAccess: GithubAccess | null =
-  o.noGithub && !demo ? null : { token: () => (coreGithub ? coreGithub.connection.token() : Promise.reject(new GithubNotConnectedError())) };
-const workSource = demo ? new SimulatorWorkSource() : githubAccess ? new GithubGraphqlSource({ token: githubAccess.token }) : null;
+  o.noGithub && !demo ? null : deferredGithubAccess(() => coreGithub?.access ?? null);
+const workSource = demo ? new SimulatorWorkSource() : githubAccess ? new GithubGraphqlSource(githubAccess) : null;
 const work = new TrabalhoPorBranch({
   fonte: workSource,
   cache: githubCache,

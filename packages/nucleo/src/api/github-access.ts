@@ -4,7 +4,8 @@
 // from the provider too. `--no-github` builds no transport at all.
 
 import { GithubReposSource } from '../github/repos-source.ts';
-import { requireGithubToken, type GithubAccess } from '../github/github-source.ts';
+import { GithubNotConnectedError } from '../github/connection/index.ts';
+import { requireGithubToken, resolveGithubToken, type GithubAccess } from '../github/github-source.ts';
 
 export type { GithubAccess } from '../github/github-source.ts';
 
@@ -30,4 +31,21 @@ export function githubReposTransport({ demo, noGithub, github, demoFetch, demoBa
     ...(github.url ? { url: github.url } : {}),
     ...(github.api ? { api: github.api } : {}),
   });
+}
+
+/** Work is built before the core; resolve its shared credential and watched transport at call time. */
+export function deferredGithubAccess(current: () => GithubAccess | null): GithubAccess {
+  return {
+    token: () => {
+      const access = current();
+      return access ? resolveGithubToken(access.token) : Promise.reject(new GithubNotConnectedError());
+    },
+    fetch: (input, init) => {
+      const access = current();
+      // #636 Never fall back to global fetch: that would bypass credential rejection tracking.
+      if (!access?.fetch) return Promise.reject(new GithubNotConnectedError());
+      return access.fetch(input, init);
+    },
+    credentialRefused: () => current()?.credentialRefused?.() ?? false,
+  };
 }

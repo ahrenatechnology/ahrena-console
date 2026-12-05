@@ -47,7 +47,7 @@ export async function createCoreGithub(o: CoreGithubOptions): Promise<CoreGithub
         .catch((e: unknown) => log(`github: could not reset the screens (${(e as Error).message})`));
     },
   });
-  // #612 a 401 on any source's data call reaches the connection through this one fetch.
+  // #612 #636 screens and the deferred work source share this watched fetch; data-call 401s reach the connection.
   const access: GithubAccess | null = o.noGithub ? null : { ...transport, fetch: connection.watchRejections(transport?.fetch ?? fetch), token: () => connection.token(), credentialRefused: () => connection.credentialRefused() };
   screens = createGithubScreens({ ...screenOptions, github: access });
   return {
