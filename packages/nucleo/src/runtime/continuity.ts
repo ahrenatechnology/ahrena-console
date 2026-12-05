@@ -1,4 +1,4 @@
-import { providerAccountKey, providerSessionKey } from '../identity.ts';
+import { providerAccountKey, providerSessionKey, validateIdentity } from '../identity.ts';
 import type { AccountIdentity, SessionIdentity } from '../identity.ts';
 
 /** Trusted registration, never reconstructed from a destination request or Desktop index. */
@@ -29,7 +29,7 @@ export interface ContinuityProof {
   verifiedAt: number;
   officialResume: boolean;
   historyVerified: boolean;
-  /** Explicit delivery receipt; opening a profile or session is insufficient. */
+  /** #773 Explicit delivery receipt; opening a profile or session is insufficient. */
   checkpoint: string | null;
 }
 export type ContinuityResult = { ok: true; state: ContinuityState } | { ok: false; reason: string };
@@ -58,6 +58,7 @@ export function reserveContinuity(state: ContinuityState, request: ContinuityReq
   return { ok: true, state: { ...structuredClone(state), pending: structuredClone(request), revision: state.revision + 1, fence: state.fence + 1 } };
 }
 function validSession(proof: ContinuityProof, request: ContinuityRequest): boolean {
+  try { validateIdentity(proof.session); } catch { return false; }
   const a = proof.account;
   const s = proof.session;
   if (s.provider !== a.provider || s.profileId !== a.profileId || s.machineId !== a.machineId || s.environmentId !== a.environmentId) return false;

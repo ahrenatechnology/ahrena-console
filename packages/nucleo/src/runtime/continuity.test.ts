@@ -90,3 +90,13 @@ test('rejects unknown login scope, request ID substitution and stale revision', 
   assert.deepEqual(reserveContinuity(reserved.state, { ...request, mode: 'native' }), { ok: false, reason: 'idempotency_conflict' });
   for (const verifiedAt of [NaN, Infinity, -30_000]) assert.equal(completeContinuity(reserved.state, { ...proof, verifiedAt }, 1, 100).ok, false);
 });
+
+// #773/AC-7: a different string is not sufficient evidence of an observed session.
+test('rejects an invalid native identity before completing fresh continuity', () => {
+  const { state, request, proof } = fixture();
+  const reserved = reserveContinuity(state, request);
+  assert.ok(reserved.ok);
+  for (const providerSessionId of ['', 'invalid\nidentity', 'x'.repeat(4097)]) {
+    assert.deepEqual(completeContinuity(reserved.state, { ...proof, session: { ...proof.session, providerSessionId } }, 1, 100), { ok: false, reason: 'session_unproven' });
+  }
+});
