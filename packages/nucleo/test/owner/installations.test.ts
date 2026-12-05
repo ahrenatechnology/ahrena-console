@@ -109,6 +109,29 @@ function run(cli: string, args: string[], env: NodeJS.ProcessEnv = {}): Run {
   return { proc, stderr: () => stderr, done };
 }
 
+/** #747: bound each shutdown separately so a stuck child cannot consume the whole suite deadline. */
+async function waitForShutdown(child: Run, stage: string, timeoutMs = 10_000): Promise<Awaited<Run['done']>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      child.done,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          const state = `exitCode=${child.proc.exitCode}, signalCode=${child.proc.signalCode}`;
+          // #747: only the direct child created by this test; never signal a PID read from the registry.
+          if (child.proc.exitCode === null && child.proc.signalCode === null) child.proc.kill('SIGKILL');
+          // #747: an exited child may leave its pipes open in a descendant. Do not retain those handles.
+          child.proc.stdout?.destroy();
+          child.proc.stderr?.destroy();
+          reject(new Error(`${stage}: child did not close within ${timeoutMs} ms (${state}); stderr: ${child.stderr().slice(-2_000)}`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 const api = (...args: string[]) => run(API_CLI, [...args, ...HOOKS_ONLY]);
 
 interface StartJson {
@@ -261,6 +284,31 @@ describe('the start guard', () => {
   });
 });
 
+describe('shutdown diagnostics', () => {
+  test('an exited child with inherited open pipes is distinguished from a live child', { timeout: 3_000 }, async () => {
+    const child = run('-e', ["const held = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], { stdio: 'inherit' }); console.error('fixture pipe holder pid=' + held.pid); process.exit(0)"]);
+    assert.ok(await until(() => child.proc.exitCode === 0, 1_000, 5));
+    const holder = /fixture pipe holder pid=(\d+)/.exec(child.stderr());
+    assert.ok(holder, 'the fixture identifies its own pipe holder');
+    const holderPid = Number(holder[1]);
+    try {
+      await assert.rejects(waitForShutdown(child, 'fixture open pipes', 50), /fixture open pipes.*exitCode=0.*signalCode=null.*fixture pipe holder/);
+      assert.equal((await child.done).code, 0, 'closing the pipes preserves the direct child exit code');
+    } finally {
+      // #747: this PID came from the synthetic child we just spawned, never from a user registry.
+      if (isPidAlive(holderPid)) process.kill(holderPid, 'SIGKILL');
+    }
+  });
+
+  test('a child ignoring SIGTERM fails at its own deadline and is reaped', { timeout: 3_000 }, async () => {
+    const child = run('-e', ["process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); console.error('fixture ready')"]);
+    assert.ok(await until(() => child.stderr().includes('fixture ready'), 1_000));
+    child.proc.kill('SIGTERM');
+    await assert.rejects(waitForShutdown(child, 'fixture SIGTERM', 100), /fixture SIGTERM.*100 ms.*exitCode=null.*signalCode=null/);
+    assert.ok(await until(() => child.proc.signalCode === 'SIGKILL', 1_000), 'timed-out child was reaped');
+  });
+});
+
 describe('cores per installation', { timeout: 120_000 }, () => {
   test('port 0: start announces the port it got, in --json, in the lock and in the registry', async () => {
     const s = await coreStart();
@@ -399,9 +447,9 @@ describe('cores per installation', { timeout: 120_000 }, () => {
   test('the entry goes away on SIGTERM, on SIGINT and when the parent dies; a dead-pid entry is ignored', async () => {
     for (const signal of ['SIGTERM', 'SIGINT'] as const) {
       const a = api();
-      await until(() => listInstances({ home: consoleDir }).length === 1);
+      assert.ok(await until(() => listInstances({ home: consoleDir }).length === 1), `${signal}: core registered`);
       a.proc.kill(signal);
-      assert.equal((await a.done).code, 0);
+      assert.equal((await waitForShutdown(a, signal)).code, 0, signal);
       assert.deepEqual(readdirSync(instancesDir(consoleDir)), [], signal);
     }
 
@@ -410,14 +458,14 @@ describe('cores per installation', { timeout: 120_000 }, () => {
     const a = api('--parent', String(parent.pid));
     assert.ok(await until(() => listInstances({ home: consoleDir }).length === 1));
     parent.kill('SIGKILL');
-    assert.equal((await a.done).code, 0);
+    assert.equal((await waitForShutdown(a, 'parent SIGKILL')).code, 0);
     assert.deepEqual(readdirSync(instancesDir(consoleDir)), []);
 
     // A core killed with SIGKILL leaves its entry: readers ignore it and clean it up.
     const k = api();
     assert.ok(await until(() => listInstances({ home: consoleDir }).length === 1));
     k.proc.kill('SIGKILL');
-    await k.done;
+    await waitForShutdown(k, 'core SIGKILL');
     assert.equal(readdirSync(instancesDir(consoleDir)).length, 1, 'SIGKILL leaves the file');
     assert.deepEqual(listInstances({ home: consoleDir }), []);
     assert.deepEqual(readdirSync(instancesDir(consoleDir)), []);
@@ -430,7 +478,7 @@ describe('cores per installation', { timeout: 120_000 }, () => {
       assert.deepEqual(listInstances({ home: consoleDir }), [], option);
       assert.equal(readLock(consoleDir), null, option);
       a.proc.kill('SIGTERM');
-      await a.done;
+      assert.equal((await waitForShutdown(a, `${option} SIGTERM`)).code, 0, option);
     }
   });
 });
