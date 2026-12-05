@@ -9,7 +9,9 @@
 
 A resposta OAuth pode incluir um par de acesso/renovação e suas expirações. O cofre existente guarda somente um token por login; trocar esse valor por JSON faria versões antigas enviarem o documento como bearer. App, checkout e extensão podem compartilhar a mesma credencial, apesar de seus locks de instalação serem distintos.
 
-## Proposta implementada de forma inativa
+## Decisão
+
+Proposta implementada apenas como adaptadores inativos; a ativação depende do gate abaixo.
 
 Um namespace separado, `dev.ahrena.console.github.credentials.v1`, guarda um registro por identidade canônica composta por endpoints HTTPS da API e OAuth, client id e login validado. A chave é SHA-256 dessa tupla sem tokens. O documento repete a identidade e toda leitura confere a vinculação. A validação exige campos conhecidos, limites e timestamps UTC; não deduz renovação pelo prefixo do token.
 
@@ -29,6 +31,6 @@ Antes do POST de renovação, o cofre precisa registrar intenção durável. Res
 
 Migração futura: ler v1 primeiro, nunca cair para legado quando v1 é inválido; validar a origem/conta do legado antes de vinculá-lo; escrever e verificar sucessor antes de retirar legado sob o mesmo lock. Falha deixa estado explícito, sem alegar atomicidade entre namespaces. Rollback não restaura tokens já consumidos; pode exigir nova autorização.
 
-## Evidência e limites
+## Consequências
 
 Fixtures usam somente tokens sintéticos e executores falsos. Cobrem identidade errada, payload inválido ou excessivo, alfabeto seguro, erros do executor, substituição e verificação nos dois protocolos. Não comprovam durabilidade real do Keychain/Secret Service, prompts ou locks entre processos. Nenhuma conta real foi acessada. Nenhuma promessa de conexão ininterrupta cobre revogação, política SSO ou falha entre rotação remota e persistência local.
