@@ -37,6 +37,7 @@ mod native;
 #[cfg(target_os = "macos")]
 mod native_notice;
 mod notifications;
+mod presentation;
 mod shell_path;
 mod updater;
 
@@ -179,7 +180,7 @@ fn main() {
         if let RunEvent::WindowEvent { label, event: WindowEvent::CloseRequested { api, .. }, .. } = ev {
             if let Some(w) = app.get_webview_window(&label) {
                 api.prevent_close();
-                let _ = w.hide();
+                present_console(&w, presentation::Presentation::Tray);
             }
         }
     });
@@ -863,6 +864,24 @@ fn open_window_at(app: &AppHandle, path: &str) {
 }
 
 fn open_window(app: &AppHandle, path: Option<&str>) {
+    // #790: activation policy, visibility and focus must change in order on the event loop.
+    let handle = app.clone();
+    let path = path.map(str::to_owned);
+    if app
+        .run_on_main_thread(move || {
+            open_window_on_main_thread(
+                &handle,
+                path.as_deref(),
+                presentation::Presentation::Console,
+            )
+        })
+        .is_err()
+    {
+        eprintln!("[ahrena-console] operation=open_console status=dispatch_failed");
+    }
+}
+
+fn open_window_on_main_thread(app: &AppHandle, path: Option<&str>, presentation: presentation::Presentation) {
     // Only the app's own core: with it not up, look for it again (and open once it is) instead of
     // opening another one.
     let shared = app.state::<Shared>().inner().clone();
@@ -885,13 +904,14 @@ fn open_window(app: &AppHandle, path: Option<&str>) {
         if path.is_some() || w.url().ok().and_then(|u| u.port()) != Some(port) {
             let _ = w.navigate(url);
         }
-        let _ = w.show();
-        let _ = w.set_focus();
+        present_console(&w, presentation);
         return;
     }
     let (nav_state, new_window_state) = (shared.clone(), shared.clone());
     let window = WebviewWindowBuilder::new(app, "console", WebviewUrl::External(url))
         .title("Ahrena Console")
+        .visible(false)
+        .focused(false)
         .inner_size(1100.0, 760.0)
         // The /ui tells its own window from a browser tab by this mark (#330): Atualizar only works in the app.
         .initialization_script(owner_auth::initialization_script(port, &token))
@@ -913,7 +933,46 @@ fn open_window(app: &AppHandle, path: Option<&str>) {
         })
         .build();
     if let Ok(w) = window {
-        let _ = w.set_focus();
+        present_console(&w, presentation);
+    }
+}
+
+/// #790: closing a console changes its presentation, not the app or core lifetime.
+fn present_console(window: &tauri::WebviewWindow, presentation: presentation::Presentation) {
+    use presentation::Action;
+    let result = presentation::apply(presentation, |action| match action {
+        Action::Show => window.show(),
+        Action::Unminimize => window.unminimize(),
+        Action::Minimize => window.minimize(),
+        Action::Focus => window.set_focus(),
+        Action::Hide => window.hide(),
+        Action::Regular => {
+            set_console_policy(window.app_handle(), presentation::Presentation::Console)
+        }
+        Action::Accessory => {
+            set_console_policy(window.app_handle(), presentation::Presentation::Tray)
+        }
+    });
+    if result.is_err() {
+        eprintln!("[ahrena-console] operation=present_console status=native_action_failed");
+    }
+}
+
+fn set_console_policy(
+    app: &AppHandle,
+    presentation: presentation::Presentation,
+) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    return app.set_activation_policy(match presentation {
+        presentation::Presentation::Console | presentation::Presentation::Minimized => {
+            tauri::ActivationPolicy::Regular
+        }
+        presentation::Presentation::Tray => tauri::ActivationPolicy::Accessory,
+    });
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, presentation);
+        Ok(())
     }
 }
 
@@ -981,10 +1040,25 @@ fn open_in_browser(url: &tauri::Url) {
 
 /// A newly adopted core gets a new bootstrap, even if its port was reused after a restart.
 fn follow_core_port(app: &AppHandle, _port: u16) {
-    let Some(w) = app.get_webview_window("console") else { return };
+    // #790: the caller is on the event loop; retain a minimized console without focusing it.
+    let Some(w) = app.get_webview_window("console") else {
+        return;
+    };
     let visible = w.is_visible().unwrap_or(false);
-    if w.destroy().is_ok() && visible {
-        open_console(app);
+    let minimized = w.is_minimized().unwrap_or(false);
+    if w.destroy().is_err() {
+        return;
+    }
+    if set_console_policy(app, presentation::Presentation::Tray).is_err() {
+        eprintln!("[ahrena-console] operation=recreate_console status=policy_failed");
+    }
+    if visible || minimized {
+        let presentation = if minimized {
+            presentation::Presentation::Minimized
+        } else {
+            presentation::Presentation::Console
+        };
+        open_window_on_main_thread(app, None, presentation);
     }
 }
 
@@ -1021,7 +1095,7 @@ mod tests {
 
     #[test]
     fn only_an_explicit_exit_ends_the_app() {
-        // #771: the last window going away asks to exit with no code; the app stays in the tray.
+        // #771, #790/AC-3: the last window going away asks to exit with no code; the app stays in the tray.
         assert!(!exit_was_asked(None));
         // Quit in the tray (`app.exit(0)`) and any other explicit code end it.
         assert!(exit_was_asked(Some(0)));
