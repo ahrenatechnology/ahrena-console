@@ -1,20 +1,28 @@
 // #742: the approved activation wireframe through the existing DOM harness and injected API; no real activation.
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
-import { documentoFalso, ElementoFalso, instalarDomFalso, texto } from '../../test/api/fake-dom.ts';
+import { documentoFalso, ElementoFalso, instalarDomFalso, texto } from './fake-dom.ts';
 instalarDomFalso();
 // @ts-expect-error browser ES module
 const { memoryActivation } = await import('../../ui/screens/memory-activation.js');
-type Obj = Record<string, any>;
+interface ActivationBody { accountIds: string[]; planDigest: string }
+interface QueueJob { id: string; toolId: string; actionId: string; state: string; output?: string[] }
+interface HarnessOptions {
+  status?: string;
+  jobs?: { current: QueueJob | null; queue: QueueJob[]; recent: QueueJob[] };
+  readPlan?: (route: string) => unknown;
+  write?: (route: string, body: ActivationBody) => Promise<unknown>;
+}
+const testDocument = Object.assign(documentoFalso, { body: new ElementoFalso('body') });
 const A = 'a'.repeat(32), B = 'b'.repeat(32);
 const plan = (ids = [A, B], digest = '1234567890abcdef') => ({ actionId: 'activate', planDigest: digest, accounts: [A, B].map((id, i) => ({ id, name: ['Pessoal', 'Projeto Alfa'][i], selected: ids.includes(id), dir: '/never-submit' })), consent: [`Contas selecionadas: ${ids.map(id => id === A ? 'Pessoal' : 'Projeto Alfa').join(', ')}.`], steps: [{ display: ['ai-memory', 'setup', '--yes'], account: 0 }] });
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const cleanups: (() => void)[] = [];
-afterEach(() => { cleanups.splice(0).forEach(fn => fn()); (documentoFalso as Obj).body = new ElementoFalso('body'); });
-function harness(options: Obj = {}) {
-  (documentoFalso as Obj).body = new ElementoFalso('body');
+afterEach(() => { cleanups.splice(0).forEach(fn => fn()); testDocument.body = new ElementoFalso('body'); });
+function harness(options: HarnessOptions = {}) {
+  testDocument.body = new ElementoFalso('body');
   const abort = new AbortController(); cleanups.push(() => abort.abort());
-  const reads: string[] = [], writes: Obj[] = [];
+  const reads: string[] = [], writes: { route: string; body: ActivationBody }[] = [];
   const ctx = { signal: abort.signal, onChange() {}, read: async (route: string) => {
     reads.push(route);
     if (route === '/api/memory') return { state: options.status ?? 'stopped' };
@@ -22,12 +30,12 @@ function harness(options: Obj = {}) {
     if (options.readPlan) return options.readPlan(route);
     const ids = new URL(route, 'http://localhost').searchParams.get('accountIds');
     return { plan: plan(ids === null ? [A, B] : ids.split(',')) };
-  }, write: async (route: string, body: Obj) => { writes.push({ route, body }); return options.write ? options.write(route, body) : { job: { id: 'j1', toolId: 'ai-memory', actionId: 'activate', state: 'queued' } }; } };
-  const card = memoryActivation(ctx); (documentoFalso as Obj).body.append(card);
-  const find = (selector: string) => (documentoFalso as Obj).body.querySelector(selector) as ElementoFalso;
+  }, write: async (route: string, body: ActivationBody) => { writes.push({ route, body }); return options.write ? options.write(route, body) : { job: { id: 'j1', toolId: 'ai-memory', actionId: 'activate', state: 'queued' } }; } };
+  const card = memoryActivation(ctx); testDocument.body.append(card);
+  const find = (selector: string) => testDocument.body.querySelector(selector) as ElementoFalso;
   return { card, reads, writes, find, abort, open: async () => { await tick(); find('[data-memory-open]').click(); await tick(); } };
 }
-function choose(h: ReturnType<typeof harness>, id: string, checked: boolean) { const node = h.find(`[data-account-id="${id}"]`); (node as Obj).checked = checked; node.dispatchEvent({ type: 'change', target: node }); }
+function choose(h: ReturnType<typeof harness>, id: string, checked: boolean) { const node = h.find(`[data-account-id="${id}"]`); Object.assign(node, { checked }); node.dispatchEvent({ type: 'change', target: node }); }
 test('opens all registry accounts and sends only selected IDs and the displayed digest', async () => {
   const h = harness(); await h.open();
   assert.equal(h.find(`[data-account-id="${A}"]`).hasAttribute('checked'), true);
@@ -46,7 +54,7 @@ test('empty selection disables confirmation without requesting an empty plan', a
   assert.equal(h.reads.some(r => r.endsWith('accountIds=')), false);
 });
 test('a late plan cannot replace the newer selection or enable an empty selection', async () => {
-  let resolve: (v: Obj) => void = () => {};
+  let resolve: (v: unknown) => void = () => {};
   const h = harness({ readPlan: (route: string) => route.includes('accountIds') ? new Promise(r => { resolve = r; }) : { plan: plan() } });
   await h.open(); choose(h, B, false); choose(h, A, false);
   resolve({ plan: plan([A]) }); await tick();
@@ -77,7 +85,7 @@ test('running and unavailable states never offer activation or a per-account uni
   for (const status of ['running', 'unavailable']) { const h = harness({ status }); await tick(); assert.equal(h.find('[data-memory-open]'), null); assert.match(texto(h.card), /desligamento individual.*indisponível/); assert.equal(h.writes.length, 0); h.abort.abort(); h.card.remove(); }
 });
 test('closing and reopening ignores the old request; closing restores focus', async () => {
-  let resolve: (v: Obj) => void = () => {}; let n = 0;
+  let resolve: (v: unknown) => void = () => {}; let n = 0;
   const h = harness({ readPlan: () => ++n === 1 ? new Promise(r => { resolve = r; }) : { plan: plan([B]) } });
   await h.open(); h.find('[data-memory-close]').click();
   assert.equal(documentoFalso.activeElement, h.find('[data-memory-open]'));
@@ -96,7 +104,7 @@ test('a lost POST response never offers an automatic or immediate retry as if no
   assert.match(texto(h.card), /pode estar em andamento/); assert.doesNotMatch(texto(h.card), /Nada foi ativado/);
 });
 test('closing while a POST is pending cannot offer a second activation', async () => {
-  let resolve: (v: Obj) => void = () => {};
+  let resolve: (v: unknown) => void = () => {};
   const h = harness({ write: () => new Promise(r => { resolve = r; }) }); await h.open(); h.find('[data-memory-confirm]').click(); h.find('[data-memory-close]').click();
   assert.equal(h.find('[data-memory-open]'), null);
   resolve({ job: { id: 'j1', toolId: 'ai-memory', actionId: 'activate', state: 'queued' } }); await tick(); assert.equal(h.writes.length, 1);
@@ -131,4 +139,19 @@ test('Agent Config memory tab mounts the activation card alongside native memory
 test('only success of the exact accepted job reports completed activation', async () => {
   const h = harness({ jobs: { current: null, queue: [], recent: [{ id: 'j1', toolId: 'ai-memory', actionId: 'activate', state: 'succeeded' }] } }); await h.open(); h.find('[data-memory-confirm]').click(); await tick(); await tick();
   assert.match(texto(h.card), /Ativação concluída/);
+});
+
+test('initial heading focus traps backward and forward Tab, then cycles between boundary controls', async () => {
+  const h = harness(); await h.open();
+  const heading = h.find('#memory-activation-title'), first = h.find(`[data-account-id="${A}"]`), last = h.find('[data-memory-confirm]');
+  assert.equal(documentoFalso.activeElement, heading);
+  const pressTab = (shiftKey: boolean) => {
+    let prevented = false;
+    documentoFalso.dispatchEvent({ type: 'keydown', key: 'Tab', shiftKey, preventDefault() { prevented = true; } });
+    assert.equal(prevented, true);
+  };
+  pressTab(true); assert.equal(documentoFalso.activeElement, last);
+  pressTab(false); assert.equal(documentoFalso.activeElement, first);
+  pressTab(true); assert.equal(documentoFalso.activeElement, last);
+  heading.focus(); pressTab(false); assert.equal(documentoFalso.activeElement, first);
 });

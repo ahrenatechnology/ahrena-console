@@ -1,5 +1,3 @@
-// Issue 742: approved account-selection wireframe. Local activation only; no inferred account wiring or individual uninstall.
-// Every selection gets a fresh core plan. Closing, selecting again, and leaving invalidate in-flight reads.
 import { el, icon } from '../dom.js';
 
 const PLAN = '/api/memory/plan?action=activate';
@@ -15,7 +13,6 @@ const STATUS = {
 };
 const button = (label, onClick, attrs = {}) => el('button', { type: 'button', class: 'btn outline', onClick, ...attrs }, label);
 
-// Project only what the dialog uses. Paths and setup payloads never become controls or request fields.
 function activationPlan(value) {
   const p = value?.plan;
   if (!p || p.actionId !== 'activate' || !DIGEST.test(p.planDigest ?? '') || !Array.isArray(p.accounts) || !p.accounts.length || p.accounts.length > 64 || !Array.isArray(p.consent) || !p.consent.length || !p.consent.every(s => typeof s === 'string') || !Array.isArray(p.steps)) return null;
@@ -77,8 +74,9 @@ export function memoryActivation(ctx) {
     if (event.key !== 'Tab') return;
     const controls = [...dialog.root.querySelectorAll('button, input, summary')].filter(n => !n.hasAttribute('disabled'));
     const first = controls[0], last = controls.at(-1);
-    if (event.shiftKey && (document.activeElement === first || !dialog.root.contains(document.activeElement))) { event.preventDefault(); last?.focus?.(); }
-    else if (!event.shiftKey && (document.activeElement === last || !dialog.root.contains(document.activeElement))) { event.preventDefault(); first?.focus?.(); }
+    const outsideTabOrder = !controls.includes(document.activeElement);
+    if (event.shiftKey && (document.activeElement === first || outsideTabOrder)) { event.preventDefault(); last?.focus?.(); }
+    else if (!event.shiftKey && (document.activeElement === last || outsideTabOrder)) { event.preventDefault(); first?.focus?.(); }
   }
 
   function open() {
