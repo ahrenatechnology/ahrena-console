@@ -70,7 +70,7 @@ const KEY = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#([1-9]\d{0,9})$/;
 export class WorkQueuePuller {
   private readonly o: WorkQueuePullerDeps;
   private inFlight: Promise<void> | null = null;
-  /** Unrecorded openings survive failed queue writes in this puller, not process restarts. */
+  /** #629 Unrecorded openings survive failed queue writes in this puller, not process restarts. */
   private readonly unrecorded = new Set<string>();
 
   constructor(o: WorkQueuePullerDeps) {
@@ -146,12 +146,12 @@ export class WorkQueuePuller {
   private async reconcileUnrecorded(): Promise<void> {
     for (const key of this.unrecorded) {
       const run = await this.o.runs.get(key);
-      // An old expired run is not evidence that the new opening was recorded.
+      // #629 An old expired run is not evidence that the new opening was recorded.
       if (run && isExecutionRunActive(run, this.nowMs())) this.unrecorded.delete(key);
       try {
         await this.o.queue.remove(key);
       } catch {
-        // Keep skipping the item even while the queue's database cannot be written.
+        // #629 Keep skipping the item even while the queue's database cannot be written.
         this.log(`${safe(key)} opened but could not leave the line; it remains guarded`);
       }
     }
