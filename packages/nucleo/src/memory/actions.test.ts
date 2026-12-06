@@ -2,8 +2,8 @@
 // executor over a fake spawn, a fake memory module and temporary folders: nothing real runs, and no ai-memory, launchctl or brew is (#740)
 // ever started. (#740)
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { describe, test } from 'node:test';
 import { createMemoryActions, MEMORY_ACTIONS, type MemoryActionId, type MemoryActions, type MemoryNotOffered } from './actions.ts';
 import { ACCOUNT_A, ACCOUNT_B, BINARY, harness, LABEL, type Harness } from './mocks/actions-harness.ts';
@@ -469,21 +469,82 @@ test('#742/AC-4 removed registry entries invalidate a selected plan', async () =
   assert.equal(h.sp.calls.length, 0);
 });
 
-test('#742/AC-2 individual uninstall is refused before any mutation because upstream uninstalls globally', async () => {
-  const h = harness();
-  const all = await h.actions.plan('activate');
-  if (all.kind !== 'plan') throw new Error('expected plan');
-  const ids = [all.plan.accounts[0]!.id];
-  writeFileSync(join(h.a, 'settings.json'), 'selected wiring');
-  writeFileSync(join(h.b, 'settings.json'), 'neighbour wiring');
-  writeFileSync(join(h.data, 'sentinel'), 'memory data');
-  assert.deepEqual(await h.actions.plan('deactivate', ids), { kind: 'not-offered', reason: 'account-selection-unsupported' });
-  assert.equal((await h.actions.act('deactivate', all.plan.planDigest, false, ids)).kind, 'not-offered');
-  assert.equal(h.sp.calls.length, 0);
-  assert.equal(readFileSync(join(h.a, 'settings.json'), 'utf8'), 'selected wiring');
-  assert.equal(readFileSync(join(h.b, 'settings.json'), 'utf8'), 'neighbour wiring');
-  assert.equal(readFileSync(join(h.data, 'sentinel'), 'utf8'), 'memory data');
-});
+// Snapshot only the synthetic harness root, retaining directory entries and links without following them (#742).
+function wiringSnapshot(root: string): Record<string, { mode: number; contents: string }> {
+  const entries: Record<string, { mode: number; contents: string }> = {};
+  const visit = (relative: string): void => {
+    const path = join(root, relative);
+    const stat = lstatSync(path);
+    const contents = stat.isSymbolicLink() ? readlinkSync(path) : stat.isFile() ? readFileSync(path).toString('base64') : '';
+    entries[relative] = { mode: stat.mode, contents };
+    if (stat.isDirectory()) for (const name of readdirSync(path).sort()) visit(join(relative, name));
+  };
+  visit('');
+  return entries;
+}
+
+for (const state of ['running', 'stopped'] as const) {
+  for (const links of [false, true]) {
+    for (const target of [0, 1]) {
+      test(`#742/AC-2 refused disconnect preserves all synthetic wiring: ${state}, target ${target}, links ${links}`, async () => {
+        const h = harness({ state: { state: 'stopped' } });
+        const plant = (path: string, contents: string): void => {
+          mkdirSync(dirname(path), { recursive: true });
+          writeFileSync(path, contents, { mode: 0o600 });
+        };
+        for (const [index, folder] of [h.a, h.b].entries()) {
+          const settings = JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'synthetic-ai-memory-hook' }] }] }, fixtureAccount: index });
+          if (links && folder === h.b) {
+            const shared = join(h.dir, 'shared-settings.json');
+            plant(shared, settings);
+            symlinkSync(shared, join(folder, 'settings.json'));
+          } else plant(join(folder, 'settings.json'), settings);
+          plant(index === 0 ? join(h.home, '.claude.json') : join(folder, '.claude.json'), JSON.stringify({ mcpServers: { 'ai-memory': { command: 'synthetic-ai-memory-bridge' } }, fixtureAccount: index }));
+          plant(join(folder, 'skills', 'ai-memory-retrieval', 'SKILL.md'), `synthetic account ${index} skill`);
+          plant(join(folder, 'CLAUDE.md'), `synthetic account ${index} instructions`);
+        }
+        for (const [path, contents] of [
+          [join(h.home, '.agents', 'skills', 'ai-memory-retrieval', 'SKILL.md'), 'synthetic shared skill'],
+          [join(h.home, '.codex', 'config.toml'), 'synthetic other-agent MCP config'],
+          [join(h.home, '.codex', 'hooks.json'), 'synthetic other-agent hooks'],
+          [join(h.dir, 'project', '.claude', 'settings.local.json'), 'synthetic project hooks'],
+          [join(h.home, 'Library', 'LaunchAgents', `${LABEL}.plist`), 'synthetic shared launchd service'],
+          [join(h.home, '.config', 'systemd', 'user', 'ai-memory.service'), 'synthetic shared systemd service'],
+          [join(h.data, 'config.toml'), 'embedding_provider = "none"\n'],
+          [join(h.data, 'wiki', 'page.md'), 'synthetic shared memory'],
+          [join(h.data, 'db', 'index.sqlite'), 'synthetic index sentinel; not a database'],
+          [join(h.data, 'raw', 'observations.ndjson'), 'synthetic observation sentinel'],
+          [join(h.data, 'logs', 'server.log'), 'synthetic shared log'],
+          [join(h.data, 'auth-token'), 'SYNTHETIC-HOOK-TOKEN-NOT-A-CREDENTIAL'],
+          [join(h.data, 'auth-header'), 'SYNTHETIC-HOOK-HEADER-NOT-A-CREDENTIAL'],
+          [join(h.data, 'auth-tokens', 'default'), 'SYNTHETIC-ROOT-TOKEN-NOT-A-CREDENTIAL'],
+        ] as const) plant(path, contents);
+        if (links) {
+          const alias = join(h.home, '.claude-alias');
+          symlinkSync(h.b, alias, 'dir');
+          h.state.folders = [h.a, alias];
+        }
+        const activation = await planOf(h.actions, 'activate');
+        const ids = [activation.accounts[target]!.id];
+        h.state.current = { state };
+        const global = await planOf(h.actions, 'deactivate');
+        const before = wiringSnapshot(h.dir);
+        const refused = { kind: 'not-offered', reason: 'account-selection-unsupported' };
+        assert.deepEqual(await h.actions.plan('deactivate', ids), refused);
+        assert.deepEqual(await h.actions.act('deactivate', global.planDigest, false, ids), refused, 'even a valid global digest cannot turn selected disconnect into global uninstall');
+        await h.executor.idle('local');
+        assert.equal(h.sp.calls.length, 0, 'no ai-memory or service command was attempted');
+        assert.deepEqual(h.events, [], 'no process or config-write effect was recorded');
+        const jobs = h.executor.jobs('local');
+        assert.equal(jobs.current, null);
+        assert.deepEqual(jobs.queue, []);
+        assert.deepEqual(jobs.recent, []);
+        assert.deepEqual(wiringSnapshot(h.dir), before, 'every file byte, permission, link and directory entry remains intact');
+      });
+    }
+  }
+}
+
 
 
 test('#742/AC-1 the digest binds registry labels and selection regardless of request order', async () => {
