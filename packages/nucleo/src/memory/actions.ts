@@ -20,7 +20,7 @@ export const MEMORY_ACTIONS = ['activate', 'stop', 'start', 'deactivate', 'delet
 export type MemoryActionId = (typeof MEMORY_ACTIONS)[number];
 
 /** Why an action is not offered now (#740). */
-export type MemoryNotOffered = 'no-binary' | 'state-unknown' | 'already-running' | 'not-running' | 'not-stopped' | 'no-accounts' | 'not-installed' | 'unsupported-platform';
+export type MemoryNotOffered = 'no-binary' | 'state-unknown' | 'already-running' | 'not-running' | 'not-stopped' | 'no-accounts' | 'not-installed' | 'unsupported-platform' | 'no-selection' | 'invalid-selection' | 'account-selection-unsupported';
 
 /** One step as the person sees it: the command without any path, and the account it runs for (#740). */
 export interface MemoryPlanStep {
@@ -36,6 +36,10 @@ export interface RegistryAccount {
 }
 
 export interface MemoryPlanAccount {
+  /** Opaque identity of a registered configuration folder, not an organization boundary (#742). */
+  id: string;
+  name: string;
+  selected: boolean;
   /** A local path: for the local screen only (#740). */
   dir: string;
   setup: MemorySetupPlan;
@@ -101,10 +105,14 @@ export interface MemoryActionsOptions {
 }
 
 export interface MemoryActions {
-  plan(actionId: MemoryActionId): Promise<MemoryPlanResult>;
+  plan(actionId: MemoryActionId, accountIds?: readonly string[]): Promise<MemoryPlanResult>;
   /** Rebuilds the plan from a fresh read; only a plan whose digest is `planDigest` is queued (#740/AC-1). */
-  act(actionId: MemoryActionId, planDigest: string, acknowledged: boolean): Promise<MemoryActResult>;
+  act(actionId: MemoryActionId, planDigest: string, acknowledged: boolean, accountIds?: readonly string[]): Promise<MemoryActResult>;
 }
+
+// Profiles are keyed by directory (one account can have several profiles, or no OAuth account) (#742).
+// Hash only a freshly registered folder; requests never resolve a path (#742/AC-4).
+const selectionId = (folder: string): string => createHash('sha256').update(folder).digest('hex').slice(0, 32);
 
 const TOOL_ID = 'ai-memory';
 const MACHINE = 'local';
@@ -198,7 +206,7 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
   }
 
   function finish(actionId: MemoryActionId, steps: Step[], extra: Partial<MemoryActionPlan> = {}): Built {
-    const identity = JSON.stringify({ actionId, steps: steps.map((step) => [step.display, step.run, step.account]), timeoutSeconds: STEP_TIMEOUT_SECONDS });
+    const identity = JSON.stringify({ actionId, steps: steps.map((step) => [step.display, step.run, step.account]), timeoutSeconds: STEP_TIMEOUT_SECONDS, accounts: extra.accounts?.map(({ id, name, dir, selected }) => ({ id, name, dir, selected })) });
     const plan: MemoryActionPlan = {
       actionId,
       label: options.labels[actionId],
@@ -218,18 +226,25 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
   }
 
   /** The activate plan: one `setup --plan` read per registered folder, then the steps in order (#740/AC-1). */
-  async function activate(): Promise<Building> {
+  async function activate(accountIds?: readonly string[]): Promise<Building> {
     const registered = await registeredAccounts();
     const folders = registered.map((account) => account.folder);
     if (folders.length === 0) return { kind: 'not-offered', reason: 'no-accounts' };
+    if (accountIds !== undefined) {
+      if (accountIds.length === 0) return { kind: 'not-offered', reason: 'no-selection' };
+      if (accountIds.length > 64 || new Set(accountIds).size !== accountIds.length || accountIds.some(id => !folders.some(folder => selectionId(folder) === id))) {
+        return { kind: 'not-offered', reason: 'invalid-selection' };
+      }
+    }
     const accounts: MemoryPlanAccount[] = [];
     let configPath: string | null = null;
     let service: MemoryActionPlan['service'] = null;
     let dataDir: string | null = null;
-    for (const folder of folders) {
+    for (const [index, folder] of folders.entries()) {
       const read = await options.memory.setupPlanWithLocalFor(folder);
       if (!read.ok) return { kind: 'unreadable', reason: read.reason };
-      accounts.push({ dir: folder, setup: read.value.plan });
+      const id = selectionId(folder);
+      accounts.push({ id, name: registered[index]!.name, selected: accountIds === undefined || accountIds.includes(id), dir: folder, setup: read.value.plan });
       configPath ??= read.value.local.config_path;
       dataDir ??= read.value.local.data_dir;
       service ??= { action: read.value.plan.service.action, manager: read.value.plan.service.manager };
@@ -242,12 +257,19 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
     // Confirmed on the real binary in a temporary folder: `init` exits 0 on its own, and `auth enable --no-mcp` exits 0 with no server running (#740).
     // Upstream v3.5.1: `init` is the `Command::Init(InitArgs)` subcommand (crates/ai-memory-cli/src/cli.rs:153-155, InitArgs at 2150-2156), run by commands/init.rs:155 (#740).
     // Without `--force` it leaves an existing config.toml untouched (init.rs:190-193), so running it again is safe; it is passed no flag (#740).
-    // The `setup` of each account is the same idempotent command: the first installs and starts the service, the others wire their folder (#740).
+    // The first selected setup starts the service. Later selected folders use --no-service (setup.rs:273-274); their self-check uses that shared server (#742).
+    let setupIndex = 0;
     const steps: Step[] = [
       ai(['init'], null, null),
       { display: ['core', 'write-config', 'embedding_provider=none'], account: null, run: { kind: 'write-config', configPath } },
       ai(['auth', 'enable', '--no-mcp'], null, null),
-      ...registered.map(({ folder, name }, index) => ai(['setup', '--yes', '--agent', 'claude-code'], index, folder, name)),
+      ...registered.flatMap(({ folder, name }, index) => {
+        if (!accounts[index]!.selected) return [];
+        // The first selected setup starts the shared service; subsequent setups only wire their folder (#742).
+        const args = ['setup', '--yes', '--agent', 'claude-code'];
+        if (setupIndex++ > 0) args.push('--no-service');
+        return [ai(args, index, folder, name)];
+      }),
     ];
     return { kind: 'built', built: finish('activate', steps, { accounts, service, dataDir }) };
   }
@@ -276,10 +298,12 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
     return { kind: 'built', built: finish('delete-data', [ai(['reset', '--confirm'], null, null)], { deletes: DELETES, keeps: KEEPS, needsAcknowledgment: true }) };
   }
 
-  async function build(actionId: MemoryActionId): Promise<Building> {
+  async function build(actionId: MemoryActionId, accountIds?: readonly string[]): Promise<Building> {
+    // Upstream uninstall sweeps global wiring and stops the shared service, even with CLAUDE_CONFIG_DIR (#742/AC-2).
+    if (accountIds !== undefined && actionId !== 'activate') return { kind: 'not-offered', reason: 'account-selection-unsupported' };
     const reason = await offering(actionId);
     if (reason !== null) return { kind: 'not-offered', reason };
-    if (actionId === 'activate') return activate();
+    if (actionId === 'activate') return activate(accountIds);
     if (actionId === 'deactivate') return deactivate();
     if (actionId === 'delete-data') return deleteData();
     return launchd(actionId);
@@ -303,12 +327,12 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
   }
 
   return {
-    async plan(actionId) {
-      const result = await build(actionId);
+    async plan(actionId, accountIds) {
+      const result = await build(actionId, accountIds);
       return result.kind === 'built' ? { kind: 'plan', plan: result.built.plan } : result;
     },
-    async act(actionId, planDigest, acknowledged) {
-      const result = await build(actionId);
+    async act(actionId, planDigest, acknowledged, accountIds) {
+      const result = await build(actionId, accountIds);
       if (result.kind !== 'built') return result;
       const { plan, steps } = result.built;
       if (plan.planDigest !== planDigest) return { kind: 'stale', plan };

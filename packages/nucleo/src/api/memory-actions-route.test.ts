@@ -16,7 +16,7 @@ const plan = (over: Partial<MemoryActionPlan> = {}): MemoryActionPlan => ({
   steps: [{ display: ['ai-memory', 'setup', '--yes', '--agent', 'claude-code'], account: 0 }],
   timeoutSeconds: 180,
   planDigest: DIGEST,
-  accounts: [{ dir: '/Users/someone/.claude', setup: { fresh: true, service: { action: 'install', manager: 'launchd' }, agents: [{ agent: 'claude-code', found: true, wiring: 'hooks' }], other_agents: [] } }],
+  accounts: [{ id: 'a'.repeat(32), name: 'Pessoal', selected: true, dir: '/Users/someone/.claude', setup: { fresh: true, service: { action: 'install', manager: 'launchd' }, agents: [{ agent: 'claude-code', found: true, wiring: 'hooks' }], other_agents: [] } }],
   service: { action: 'install', manager: 'launchd' },
   dataDir: '/Users/someone/.local/share/ai-memory',
   deletes: [],
@@ -47,11 +47,12 @@ const job = (): ToolJob => ({
 let server: Server;
 let origin: string;
 const calls: string[] = [];
+let passedSelection: readonly string[] | undefined;
 let planAnswer: MemoryPlanResult = { kind: 'plan', plan: plan() };
 let actAnswer: MemoryActResult = { kind: 'queued', job: job() };
 const actions: MemoryActions = {
-  plan: async (id) => (calls.push(`plan ${id}`), planAnswer),
-  act: async (id, digest, ack) => (calls.push(`act ${id} ${digest} ${ack}`), actAnswer),
+  plan: async (id, ids) => (passedSelection = ids, calls.push(`plan ${id}`), planAnswer),
+  act: async (id, digest, ack, ids) => (passedSelection = ids, calls.push(`act ${id} ${digest} ${ack}`), actAnswer),
 };
 
 before(async () => {
@@ -241,4 +242,37 @@ describe('#740/AC-6 memoryWriteAllowed: our Host, the exact path and exactly our
     assert.equal(isMemoryWrite(req({ method: 'GET' }), actionPath('activate')), false);
     assert.equal(isMemoryWrite(req({ method: 'POST' }), '/api/memory/handoffs'), false);
   });
+});
+
+
+test('#742/AC-1 AC-3 AC-4 plan and confirm carry only validated selection ids, and consent names selected accounts', async () => {
+  const ids = ['a'.repeat(32)];
+  planAnswer = { kind: 'plan', plan: plan() };
+  actAnswer = { kind: 'queued', job: job() };
+  const read = await ask(`/api/memory/plan?action=activate&accountIds=${ids[0]}`);
+  assert.equal(read.status, 200);
+  assert.deepEqual(passedSelection, ids);
+  const view = read.body.plan as { accounts: { id: string; name: string; selected: boolean }[]; consent: string[] };
+  assert.equal(view.accounts[0]!.id, ids[0]);
+  assert.equal(view.accounts[0]!.selected, true);
+  assert.match(view.consent.join(' '), /Pessoal/);
+  assert.match(view.consent.join(' '), /desmarcar uma conta não remove/);
+  assert.equal((await post('activate', { planDigest: DIGEST, accountIds: ids })).status, 202);
+  assert.deepEqual(passedSelection, ids);
+  await ask('/api/memory/plan?action=activate&accountIds=');
+  assert.deepEqual(passedSelection, []);
+  await post('activate', { planDigest: DIGEST, accountIds: [] });
+  assert.deepEqual(passedSelection, []);
+});
+
+test('#742/AC-4 rejects paths, duplicate ids, oversized lists and malformed selections before asking actions', async () => {
+  const id = 'a'.repeat(32);
+  for (const value of ['/tmp/claude', id, null, {}, [id, id], Array(65).fill(id), [1]]) {
+    assert.equal((await post('activate', { planDigest: DIGEST, accountIds: value })).status, 400);
+    assert.deepEqual(calls, []);
+  }
+  for (const query of ['accountIds=/tmp/claude', `accountIds=${id},${id}`, `accountIds=${id}&accountIds=${id}`]) {
+    assert.equal((await ask(`/api/memory/plan?action=activate&${query}`)).status, 400);
+    assert.deepEqual(calls, []);
+  }
 });

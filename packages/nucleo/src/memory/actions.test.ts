@@ -47,7 +47,7 @@ describe('#740/AC-1 the activate plan', () => {
         ['core write-config embedding_provider=none', null],
         ['ai-memory auth enable --no-mcp', null],
         ['ai-memory setup --yes --agent claude-code', 0],
-        ['ai-memory setup --yes --agent claude-code', 1],
+        ['ai-memory setup --yes --agent claude-code --no-service', 1],
       ],
     );
     assert.match(plan.planDigest, /^[0-9a-f]{16}$/);
@@ -106,7 +106,7 @@ describe('#740/AC-2 #740/AC-3 the steps of activate, in order', () => {
       'write-config',
       'spawn auth enable --no-mcp',
       'spawn setup --yes --agent claude-code',
-      'spawn setup --yes --agent claude-code',
+      'spawn setup --yes --agent claude-code --no-service',
     ]);
     assert.equal(job.state, 'succeeded');
     assert.equal(h.sp.maxActive(), 1);
@@ -148,7 +148,10 @@ describe('#740/AC-2 #740/AC-3 the steps of activate, in order', () => {
     const inits = h.events.filter((e) => e === 'spawn init');
     assert.equal(inits.length, 1);
     assert.equal(h.events.indexOf('spawn init'), 0);
-    assert.equal(h.events.some((e) => e.includes('--no-service')), false, 'no step passes --no-service');
+    assert.equal(h.events.filter((e) => e.includes('--no-service')).length, 1, 'only the second setup uses the already started service');
+    const setups = h.sp.calls.filter(call => call.args.includes('setup'));
+    assert.equal(setups[0]!.args.includes('--no-service'), false);
+    assert.equal(setups[1]!.args.includes('--no-service'), true);
   });
 
   test('#740/AC-3 Given the activate steps, Then auth enable --no-mcp is among them, after embeddings are off and before the service starts', async () => {
@@ -414,4 +417,85 @@ describe('#740 the actions on a core with no usable memory', () => {
     const h = harness({ state: { state: 'unknown' } });
     for (const id of MEMORY_ACTIONS) assert.equal(await refusal(h, id), 'state-unknown');
   });
+});
+
+
+test('#742/AC-1 AC-4 defaults all, selects one registered folder, and leaves its neighbour untouched', async () => {
+  const h = harness();
+  writeFileSync(join(h.a, 'settings.json'), '{"neighbour":true}');
+  const all = await h.actions.plan('activate');
+  assert.equal(all.kind, 'plan');
+  if (all.kind !== 'plan') return;
+  assert.ok(all.plan.accounts.every(a => a.selected));
+  const ids = [all.plan.accounts[1]!.id];
+  const selected = await h.actions.plan('activate', ids);
+  assert.equal(selected.kind, 'plan');
+  if (selected.kind !== 'plan') return;
+  assert.deepEqual(selected.plan.accounts.map(a => a.selected), [false, true]);
+  assert.notEqual(selected.plan.planDigest, all.plan.planDigest);
+  assert.equal((await h.actions.act('activate', all.plan.planDigest, false, ids)).kind, 'stale');
+  assert.equal(h.sp.calls.length, 0);
+  const queued = await h.actions.act('activate', selected.plan.planDigest, false, ids);
+  assert.equal(queued.kind, 'queued');
+  await h.executor.idle('local');
+  assert.equal(h.sp.calls.find(c => c.args.includes('setup'))!.args.includes('--no-service'), false, 'first selected folder starts the service even when it is not registry index zero');
+  assert.deepEqual(h.sp.calls.filter(c => c.args.includes('setup')).map(c => c.options.env?.CLAUDE_CONFIG_DIR), [h.b]);
+  assert.equal(readFileSync(join(h.a, 'settings.json'), 'utf8'), '{"neighbour":true}');
+});
+
+test('#742/AC-1 AC-4 empty, duplicate, unknown and path selections never queue', async () => {
+  const h = harness();
+  const all = await h.actions.plan('activate');
+  assert.equal(all.kind, 'plan');
+  if (all.kind !== 'plan') return;
+  const id = all.plan.accounts[0]!.id;
+  for (const ids of [[], [id, id], ['0'.repeat(32)], [h.a]]) {
+    const plan = await h.actions.plan('activate', ids);
+    assert.equal(plan.kind, 'not-offered');
+    assert.equal((await h.actions.act('activate', all.plan.planDigest, false, ids)).kind, 'not-offered');
+  }
+  assert.equal(h.sp.calls.length, 0);
+});
+
+test('#742/AC-4 removed registry entries invalidate a selected plan', async () => {
+  const h = harness();
+  const all = await h.actions.plan('activate');
+  if (all.kind !== 'plan') throw new Error('expected plan');
+  const ids = [all.plan.accounts[1]!.id];
+  const selected = await h.actions.plan('activate', ids);
+  if (selected.kind !== 'plan') throw new Error('expected selected plan');
+  h.state.folders = [h.a];
+  assert.equal((await h.actions.act('activate', selected.plan.planDigest, false, ids)).kind, 'not-offered');
+  assert.equal(h.sp.calls.length, 0);
+});
+
+test('#742/AC-2 individual uninstall is refused before any mutation because upstream uninstalls globally', async () => {
+  const h = harness();
+  const all = await h.actions.plan('activate');
+  if (all.kind !== 'plan') throw new Error('expected plan');
+  const ids = [all.plan.accounts[0]!.id];
+  writeFileSync(join(h.a, 'settings.json'), 'selected wiring');
+  writeFileSync(join(h.b, 'settings.json'), 'neighbour wiring');
+  writeFileSync(join(h.data, 'sentinel'), 'memory data');
+  assert.deepEqual(await h.actions.plan('deactivate', ids), { kind: 'not-offered', reason: 'account-selection-unsupported' });
+  assert.equal((await h.actions.act('deactivate', all.plan.planDigest, false, ids)).kind, 'not-offered');
+  assert.equal(h.sp.calls.length, 0);
+  assert.equal(readFileSync(join(h.a, 'settings.json'), 'utf8'), 'selected wiring');
+  assert.equal(readFileSync(join(h.b, 'settings.json'), 'utf8'), 'neighbour wiring');
+  assert.equal(readFileSync(join(h.data, 'sentinel'), 'utf8'), 'memory data');
+});
+
+
+test('#742/AC-1 the digest binds registry labels and selection regardless of request order', async () => {
+  let name = 'Pessoal';
+  const h = harness({ registry: async (a, b) => [{ dir: a, name }, { dir: b, name: 'Trabalho' }] });
+  const first = await h.actions.plan('activate');
+  if (first.kind !== 'plan') throw new Error('expected plan');
+  const ids = first.plan.accounts.map(a => a.id);
+  const reversed = await h.actions.plan('activate', [...ids].reverse());
+  if (reversed.kind !== 'plan') throw new Error('expected plan');
+  assert.equal(reversed.plan.planDigest, first.plan.planDigest);
+  name = 'Nome alterado';
+  assert.equal((await h.actions.act('activate', first.plan.planDigest, false, ids)).kind, 'stale');
+  assert.equal(h.sp.calls.length, 0);
 });
