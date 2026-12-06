@@ -1,7 +1,8 @@
 # 0028 · Registros versionados de credenciais GitHub no cofre do sistema
 
-- **Status:** proposta; adaptadores inativos, sem migração ou renovação automática
+- **Status:** aceita; adaptadores inativos, sem migração ou renovação automática
 - **Data:** 2026-12-05
+- **Aprovação:** 2026-12-06, pelo dono do produto
 - **Issue:** [#780](https://github.com/ahrenatechnology/ahrena-console/issues/780), parte de [#778](https://github.com/ahrenatechnology/ahrena-console/issues/778)
 - **Complementa:** [0011](0011-github-device-flow-keychain.md), armazenamento exclusivo no cofre do sistema
 
@@ -11,7 +12,7 @@ A resposta OAuth pode incluir um par de acesso/renovação e suas expirações. 
 
 ## Decisão
 
-Proposta implementada apenas como adaptadores inativos; a ativação depende do gate abaixo.
+Decisão aprovada, implementada apenas como adaptadores inativos; a ativação depende do gate abaixo.
 
 Um namespace separado, `dev.ahrena.console.github.credentials.v1`, guarda um registro por identidade canônica composta por endpoints HTTPS da API e OAuth, client id e login validado. A chave é SHA-256 dessa tupla sem tokens. O documento repete a identidade e toda leitura confere a vinculação. A validação exige campos conhecidos, limites e timestamps UTC; não deduz renovação pelo prefixo do token.
 
