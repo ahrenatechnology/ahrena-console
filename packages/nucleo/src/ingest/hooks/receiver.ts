@@ -33,7 +33,7 @@ export interface HookReceiverOptions {
   now?: () => Date;
   /** Profiles (#109) for the sessions' account; defaults to a new one over the port. */
   profiles?: HookProfiles;
-  /** Operational bounds; overrides allow deterministic boundary tests. */
+  /** #743: Operational bounds; overrides allow deterministic boundary tests. */
   persistenceTimeoutMs?: number;
   bodyTimeoutMs?: number;
   maxPending?: number;
@@ -130,7 +130,7 @@ export function createHookRoute(opts: HookRouteOptions): HookRoute {
       return send(res, 415, { error: 'content-type precisa ser application/json' });
     }
 
-    // Reserve a full body slot even for chunked/lying readers, before allocating their buffers.
+    // #743: Reserve a full body slot even for chunked/lying readers, before allocating their buffers.
     if (admitted >= (opts.maxPending ?? 32) || reservedBytes + MAX_HOOK_BODY_BYTES > (opts.maxPendingBytes ?? 32 * MAX_HOOK_BODY_BYTES)) {
       res.setHeader('retry-after', '1');
       return send(res, 503, { error: 'fila de hooks cheia', reason: 'hook_queue_full' });
@@ -149,7 +149,7 @@ export function createHookRoute(opts: HookRouteOptions): HookRoute {
       const receivedAt = now().toISOString();
       const deliveryId = header(req, 'x-ahrena-delivery-id') ?? randomUUID();
       try {
-        await serial(async () => {
+        const result = await serial(async () => {
           const deadline = Date.now() + (opts.persistenceTimeoutMs ?? 30_000);
           const result = await ingestHook(retryHookStorage(opts.storage, deadline), raw, {
             receivedAt,
@@ -158,11 +158,13 @@ export function createHookRoute(opts: HookRouteOptions): HookRoute {
             profiles: retryHookProfiles(profiles, deadline),
           });
           if (!res.destroyed) send(res, 202, { id: result.event.id, duplicate: !result.appended });
-          if (result.appended && opts.onEvent) {
-            try { await opts.onEvent(result, raw); }
-            catch { log(`operation=onEvent correlationId=${randomUUID()} reason=callback_failed`); }
-          }
+          return result;
         });
+        if (result.appended && opts.onEvent) {
+          // #743: callback completion cannot hold persistence; admission bounds callbacks retaining payloads.
+          try { await opts.onEvent(result, raw); }
+          catch { log(`operation=onEvent correlationId=${randomUUID()} reason=callback_failed`); }
+        }
       } catch (err) {
         if (err instanceof InvalidHookError) return send(res, 400, { error: err.message });
         const busy = isSqliteContention(err);

@@ -27,3 +27,14 @@ test('#743/AC-1 shared profile persistence retries under the same hook deadline'
   assert.equal(await profiles.accountForFolder('/synthetic'), null);
   assert.equal(attempts, 2);
 });
+
+test('#743/AC-1 contention uses capped exponential jitter clipped to the remaining budget', async () => {
+  let now = 0;
+  const waits: number[] = [];
+  await assert.rejects(retryHookOperation(async () => { throw busy(); }, 2500, {
+    now: () => now,
+    random: () => 0,
+    sleep: async ms => { waits.push(ms); now += ms; },
+  }));
+  assert.deepEqual(waits, [50, 100, 200, 400, 500, 500, 500, 250]);
+});

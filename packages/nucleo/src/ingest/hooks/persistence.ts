@@ -7,14 +7,23 @@ export function isSqliteContention(error: unknown): boolean {
   return typeof error.errcode === 'number' && [5, 6].includes(error.errcode & 255);
 }
 
-/** A failed operation is retried, never the ingestion or its already committed projections. */
-export async function retryHookOperation<T>(operation: () => Promise<T>, deadline: number): Promise<T> {
+export interface HookRetryTiming {
+  now: () => number;
+  random: () => number;
+  sleep: (ms: number) => Promise<void>;
+}
+
+/** #743: A failed operation is retried, never the ingestion or its already committed projections. */
+export async function retryHookOperation<T>(operation: () => Promise<T>, deadline: number, timing: HookRetryTiming = { now: Date.now, random: Math.random, sleep: delay }): Promise<T> {
+  let attempt = 0;
   for (;;) {
     try { return await operation(); }
     catch (error) {
-      if (!isSqliteContention(error) || Date.now() >= deadline) throw error;
-      await delay(Math.min(100, deadline - Date.now()));
-      if (Date.now() >= deadline) throw error;
+      if (!isSqliteContention(error) || timing.now() >= deadline) throw error;
+      const ceiling = Math.min(1000, 100 * 2 ** Math.min(attempt++, 4));
+      const jittered = Math.floor(ceiling / 2 + timing.random() * ceiling / 2);
+      await timing.sleep(Math.min(jittered, deadline - timing.now()));
+      if (timing.now() >= deadline) throw error;
     }
   }
 }

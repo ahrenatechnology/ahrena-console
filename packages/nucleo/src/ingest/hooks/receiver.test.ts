@@ -84,7 +84,7 @@ test('#743/AC-1 returns retryable exhaustion and sanitized terminal storage fail
   } finally { await receiver.close(); storage.close(); }
 });
 
-test('#743/AC-2 callback completion remains FIFO and admission applies through callback completion', async () => {
+test('#743/AC-2 admission remains reserved through callback completion', async () => {
   const storage = openSqliteStorage({ path: ':memory:' });
   const order: string[] = [];
   let release!: () => void;
@@ -120,7 +120,7 @@ test('#743/AC-1 bounds incomplete body readers by bytes and releases them after 
   } finally { reader.destroy(); await receiver.close(); storage.close(); }
 });
 
-test('#743/AC-2 queued callbacks cannot overtake a slow callback', async () => {
+test('#743/AC-2 callback invocation follows append order without waiting for prior callback completion', async () => {
   const storage = openSqliteStorage({ path: ':memory:' });
   const order: string[] = [];
   let release!: () => void;
@@ -134,10 +134,12 @@ test('#743/AC-2 queued callbacks cannot overtake a slow callback', async () => {
     assert.equal((await post(receiver.url)).status, 202);
     const second = post(receiver.url, 'PreCompact');
     await delay(30);
-    assert.deepEqual(order, ['Stop:start']);
-    release();
     assert.equal((await second).status, 202);
-    assert.deepEqual(order, ['Stop:start', 'Stop:end', 'PreCompact:start', 'PreCompact:end']);
+    assert.deepEqual(order, ['Stop:start', 'PreCompact:start', 'PreCompact:end']);
+    assert.deepEqual((await storage.listEvents('boundary-test')).items.map(event => event.type), ['Stop', 'PreCompact']);
+    release();
+    await delay(10);
+    assert.deepEqual(order, ['Stop:start', 'PreCompact:start', 'PreCompact:end', 'Stop:end']);
   } finally { release(); await receiver.close(); storage.close(); }
 });
 
@@ -154,5 +156,18 @@ test('#743/AC-1 persisted acknowledgement follows the authored 202 contract', as
     for (const key of schema.required) assert.equal(typeof body[key], schema.properties[key].type);
     assert.equal(body.duplicate, false);
     assert.equal((await storage.listEvents('boundary-test')).items[0]?.id, body.id);
+  } finally { await receiver.close(); storage.close(); }
+});
+
+test('#743/AC-1 a callback that never settles does not block persistence within bounded admission', async () => {
+  const storage = openSqliteStorage({ path: ':memory:' });
+  let calls = 0;
+  const receiver = await startHookReceiver({ storage, port: 0, profiles, maxPending: 2, onEvent: async () => { calls++; await new Promise<void>(() => {}); } });
+  try {
+    assert.equal((await post(receiver.url)).status, 202);
+    assert.equal((await post(receiver.url, 'PreCompact')).status, 202);
+    assert.equal((await storage.listEvents('boundary-test')).items.length, 2);
+    assert.equal(calls, 2);
+    assert.equal((await post(receiver.url)).status, 503);
   } finally { await receiver.close(); storage.close(); }
 });
