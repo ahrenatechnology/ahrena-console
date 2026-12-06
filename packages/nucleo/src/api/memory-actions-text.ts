@@ -17,6 +17,9 @@ export const MEMORY_LABELS: Record<MemoryActionId, string> = {
 
 /** Why an action is not offered now, said to the person (#740). */
 export const NOT_OFFERED_TEXT: Record<MemoryNotOffered, string> = {
+  'no-selection': 'Escolha pelo menos uma conta para ativar a memória.',
+  'invalid-selection': 'A seleção não corresponde às contas registradas; confira o novo plano.',
+  'account-selection-unsupported': 'Esta ação não permite selecionar contas. Desativar remove a ligação de todos os agentes e para o serviço compartilhado.',
   'no-binary': 'Esta versão do console não traz o ai-memory.',
   'state-unknown': 'Não deu para saber se a memória está rodando; tente de novo em instantes.',
   'already-running': 'A memória já está rodando.',
@@ -33,12 +36,14 @@ export const ACKNOWLEDGMENT_TEXT = 'Entendo que os dados apagados não podem ser
 
 // The capture policy is upstream's: ai-memory v3.5.1 capture_policy.rs:24-31 (the marker's `[capture] ignore_paths`), 61-66 (the default denylist admits every repository) and cli.rs:3622-3628 (`--capture-mode allowlist` leaves out repositories without a marker); the command applies only with `--apply`: cli.rs:3581-3587 (install-hooks changes nothing without --apply), install_hooks.rs:1068-1072 and 1641-1675 (#740).
 /** The consent shown with the activate plan: what is captured, where it lives, how to exclude a repository and that nothing is downloaded (#740/AC-1, #719/AC-2). */
-export function consentText(dataDir: string | null): string[] {
+export function consentText(dataDir: string | null, selectedNames?: readonly string[]): string[] {
   const where = dataDir === null ? 'na pasta de dados do ai-memory' : `na pasta de dados do ai-memory (${dataDir})`;
   return [
-    'O que é capturado: o texto dos seus prompts, as respostas e o uso de ferramentas das sessões do Claude Code das contas listadas passam a ser gravados como memória.',
+    'O que é capturado: o texto dos seus prompts, as respostas e o uso de ferramentas das sessões do Claude Code das contas selecionadas passam a ser gravados como memória.',
     `Onde fica: neste computador, ${where}.`,
-    'As contas listadas compartilham uma única memória: o que uma sessão captura pode ser lido pelas outras.',
+    selectedNames === undefined
+      ? 'As contas listadas compartilham uma única memória: o que uma sessão captura pode ser lido pelas outras.'
+      : `Contas selecionadas que compartilham uma única memória: ${selectedNames.join(', ')}. O que uma sessão captura pode ser lido pelas outras contas já ligadas à mesma memória; desmarcar uma conta não remove uma ligação anterior.`,
     'Por padrão, todos os repositórios são capturados. Para tirar da captura o uso de ferramentas em caminhos de um repositório, crie nele o marcador .ai-memory.toml com [capture] ignore_paths (os prompts continuam sendo capturados); para capturar só os repositórios escolhidos, use o modo lista permitida (ai-memory install-hooks --apply --capture-mode allowlist), e só os repositórios com o marcador são capturados.',
     'Nada é baixado: os embeddings são desligados antes de o serviço iniciar, então o primeiro início não baixa nenhum modelo.',
   ];

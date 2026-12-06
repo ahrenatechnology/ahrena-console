@@ -6255,6 +6255,23 @@
                 "delete-data"
               ]
             }
+          },
+          {
+            "name": "accountIds",
+            "in": "query",
+            "required": false,
+            "style": "form",
+            "explode": false,
+            "description": "Activate only: comma-separated opaque registered folder ids from the plan. Omitted selects all; empty selects none and is refused. Other actions refuse selection. Selection refusals use the existing rejected reason and specific pt-BR error text. IDs never identify an organization or accept a filesystem path.",
+            "schema": {
+              "type": "array",
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              }
+            }
           }
         ],
         "responses": {
@@ -6362,6 +6379,16 @@
                   "acknowledgeDataLoss": {
                     "type": "boolean",
                     "description": "Required, and true, for delete-data."
+                  },
+                  "accountIds": {
+                    "type": "array",
+                    "maxItems": 64,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{32}$"
+                    },
+                    "description": "Activate only. Confirm with the same ids used to build the plan. Omitted selects all; [] is refused. The rebuilt digest binds the registry and selection."
                   }
                 }
               }
@@ -8603,7 +8630,10 @@
               "type": "object",
               "required": [
                 "dir",
-                "setup"
+                "setup",
+                "id",
+                "name",
+                "selected"
               ],
               "additionalProperties": false,
               "properties": {
@@ -8672,6 +8702,19 @@
                       }
                     }
                   }
+                },
+                "id": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{32}$",
+                  "description": "Opaque identity derived from the registered configuration folder, not the Claude account or organization."
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Sanitized registry label, or conta N."
+                },
+                "selected": {
+                  "type": "boolean",
+                  "description": "Only selected entries have setup execution steps. Does not report existing wiring; deselection does not uninstall."
                 }
               }
             }

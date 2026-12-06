@@ -14,7 +14,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { send } from '../ingest/hooks/receiver.ts';
-import { MEMORY_ACTIONS, type MemoryActionId, type MemoryActionPlan, type MemoryActions } from '../memory/actions.ts';
+import { MEMORY_ACTIONS, type MemoryActionId, type MemoryActionPlan, type MemoryActions, type MemoryNotOffered } from '../memory/actions.ts';
 import type { MemoryReadFailure } from '../memory/memory.ts';
 import type { ToolJob } from '../tools/executor.ts';
 import { ACKNOWLEDGMENT_FIELD, ACKNOWLEDGMENT_TEXT, consentText, keepsText, noticesOf, NOT_OFFERED_TEXT } from './memory-actions-text.ts';
@@ -23,9 +23,11 @@ export const MEMORY_PLAN_ROUTE = '/api/memory/plan';
 const MEMORY_ACTIONS_PREFIX = '/api/memory/actions/';
 const ACTION_ROUTE = new RegExp(`^/api/memory/actions/(${MEMORY_ACTIONS.join('|')})$`);
 const PLAN_DIGEST = /^[0-9a-f]{16}$/;
-const MAX_BODY = 2048;
+const MAX_BODY = 4096;
+const ACCOUNT_ID = /^[0-9a-f]{32}$/;
+const validSelection = (value: unknown): value is string[] => Array.isArray(value) && value.length <= 64 && value.every(id => typeof id === 'string' && ACCOUNT_ID.test(id)) && new Set(value).size === value.length;
 const READ_ERROR = 'não deu para ler a memória agora';
-const BODY_KEYS: readonly string[] = ['planDigest', ACKNOWLEDGMENT_FIELD];
+const BODY_KEYS: readonly string[] = ['planDigest', ACKNOWLEDGMENT_FIELD, 'accountIds'];
 
 export type MemoryActionsRoute = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
 
@@ -66,10 +68,10 @@ function planView(plan: MemoryActionPlan): Record<string, unknown> {
     planDigest: plan.planDigest,
     ...(plan.actionId === 'activate'
       ? {
-          accounts: plan.accounts.map((account) => ({ dir: account.dir, setup: account.setup })),
+          accounts: plan.accounts.map((account) => ({ id: account.id, name: account.name, selected: account.selected, dir: account.dir, setup: account.setup })),
           service: plan.service,
           dataDir: plan.dataDir,
-          consent: consentText(plan.dataDir),
+          consent: consentText(plan.dataDir, plan.accounts.filter(account => account.selected).map(account => account.name)),
         }
       : {}),
     ...(plan.actionId === 'delete-data' ? { deletes: plan.deletes, keeps: keepsText(plan.keeps), acknowledgment: { field: ACKNOWLEDGMENT_FIELD, text: ACKNOWLEDGMENT_TEXT } } : {}),
@@ -92,6 +94,12 @@ function jobView(job: ToolJob): Record<string, unknown> {
     exitCode: job.exitCode,
     timeoutSeconds: job.timeoutSeconds,
   };
+}
+
+/** Keep the closed public refusal enum compatible; selection detail stays in our pt-BR text (#742). */
+function notOffered(res: ServerResponse, reason: MemoryNotOffered): void {
+  const publicReason = reason === 'no-selection' || reason === 'invalid-selection' || reason === 'account-selection-unsupported' ? 'rejected' : reason;
+  refuse(res, 409, publicReason, NOT_OFFERED_TEXT[reason]);
 }
 
 function unreadable(res: ServerResponse, reason: MemoryReadFailure): void {
@@ -122,11 +130,11 @@ function parseBody(text: string): Record<string, unknown> | null {
   }
 }
 
-/** The names in the query: only `action`, once; a `machine` is its own refusal (#740). */
+/** The query carries action and optional comma-separated account IDs, each once; machine is refused (#742). */
 function queryRefusal(res: ServerResponse, url: URL): boolean {
   const names = [...url.searchParams.keys()];
   if (names.includes('machine')) return refuse(res, 400, 'local-only', 'a memória é lida e mudada só nesta máquina'), true;
-  if (names.some((name) => name !== 'action') || names.length > 1) return refuse(res, 400, 'invalid-query', 'parâmetros inválidos'), true;
+  if (names.some((name) => name !== 'action' && name !== 'accountIds') || new Set(names).size !== names.length) return refuse(res, 400, 'invalid-query', 'parâmetros inválidos'), true;
   return false;
 }
 
@@ -134,8 +142,11 @@ export function createMemoryActionsRoute({ actions }: MemoryActionsRouteOptions)
   async function plan(res: ServerResponse, url: URL): Promise<void> {
     const id = url.searchParams.get('action') ?? '';
     if (!isAction(id)) return send(res, 404, { error: 'ação desconhecida' });
-    const result = await actions.plan(id);
-    if (result.kind === 'not-offered') return refuse(res, 409, result.reason, NOT_OFFERED_TEXT[result.reason]);
+    const rawIds = url.searchParams.get('accountIds');
+    const accountIds = rawIds === null ? undefined : rawIds === '' ? [] : rawIds.split(',');
+    if (accountIds !== undefined && !validSelection(accountIds)) return refuse(res, 400, 'invalid-query', 'seleção de contas inválida');
+    const result = await actions.plan(id, accountIds);
+    if (result.kind === 'not-offered') return notOffered(res, result.reason);
     if (result.kind === 'unreadable') return unreadable(res, result.reason);
     send(res, 200, { plan: planView(result.plan) });
   }
@@ -150,15 +161,15 @@ export function createMemoryActionsRoute({ actions }: MemoryActionsRouteOptions)
     const body = parseBody(text);
     if (body === null) return send(res, 400, { error: 'JSON inválido: envie um objeto' });
     if ('machine' in body) return refuse(res, 400, 'local-only', 'a memória é mudada só nesta máquina');
-    const { planDigest } = body;
+    const { planDigest, accountIds } = body;
     const acknowledged = body[ACKNOWLEDGMENT_FIELD];
-    if (Object.keys(body).some((key) => !BODY_KEYS.includes(key)) || typeof planDigest !== 'string' || !PLAN_DIGEST.test(planDigest) || (acknowledged !== undefined && typeof acknowledged !== 'boolean')) {
+    if (Object.keys(body).some((key) => !BODY_KEYS.includes(key)) || typeof planDigest !== 'string' || !PLAN_DIGEST.test(planDigest) || (acknowledged !== undefined && typeof acknowledged !== 'boolean') || (accountIds !== undefined && !validSelection(accountIds))) {
       return refuse(res, 400, 'invalid-body', 'informe o planDigest do plano mostrado na tela');
     }
-    const result = await actions.act(id, planDigest, acknowledged === true);
+    const result = await actions.act(id, planDigest, acknowledged === true, accountIds);
     switch (result.kind) {
       case 'not-offered':
-        return refuse(res, 409, result.reason, NOT_OFFERED_TEXT[result.reason]);
+        return notOffered(res, result.reason);
       case 'unreadable':
         return unreadable(res, result.reason);
       case 'stale':

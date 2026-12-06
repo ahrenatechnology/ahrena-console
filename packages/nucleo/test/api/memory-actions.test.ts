@@ -12,11 +12,11 @@ import { statusReading } from '../../src/memory/mocks/fake-reads.ts';
 import { harness, type Harness, type Setup } from '../../src/memory/mocks/actions-harness.ts';
 import { OWNER_TOKEN } from '../owner-http.ts';
 import { startDemoApi, type DemoApi } from './demo-api.ts';
-import { assertAnswersTheSpec } from './openapi-spec.ts';
+import { assertAnswersTheSpec, readSpec } from './openapi-spec.ts';
 import { call, remoteFixture, type Fixture } from './remote-credential-fixture.ts';
 
 let current: Harness = harness();
-const route = createMemoryActionsRoute({ actions: { plan: (id) => current.actions.plan(id), act: (id, digest, ack) => current.actions.act(id, digest, ack) } });
+const route = createMemoryActionsRoute({ actions: { plan: (id, ids) => current.actions.plan(id, ids), act: (id, digest, ack, ids) => current.actions.act(id, digest, ack, ids) } });
 
 let demo: DemoApi;
 before(async () => {
@@ -70,7 +70,7 @@ describe('#740/AC-1 the build scenario: activate, with a core of two accounts', 
     await h.executor.idle('local');
     assert.deepEqual(
       h.sp.calls.map((c) => c.args.filter((a) => a !== '--data-dir' && a !== h.data).join(' ')),
-      ['init', 'auth enable --no-mcp', 'setup --yes --agent claude-code', 'setup --yes --agent claude-code'],
+      ['init', 'auth enable --no-mcp', 'setup --yes --agent claude-code', 'setup --yes --agent claude-code --no-service'],
     );
     assert.equal(h.sp.maxActive(), 1);
     const config = readFileSync(join(h.data, 'config.toml'), 'utf8');
@@ -265,4 +265,54 @@ describe('#740/AC-3 a later status with no authentication raises the alert (alre
     const closed = statusReading();
     assert.deepEqual(serverView({ state: 'running', status: closed.status, local: closed.local }).alerts, []);
   });
+});
+
+
+test('#742/AC-1 AC-3 AC-4 selected activation is bound to the consented registry plan through HTTP', async () => {
+  const h = use();
+  const initial = await get('/api/memory/plan?action=activate');
+  assertAnswersTheSpec('GET', '/api/memory/plan', initial.status, initial.json);
+  const all = initial.json!.plan as { accounts: { id: string }[]; planDigest: string };
+  const accountIds = [all.accounts[1]!.id];
+  const selected = await get(`/api/memory/plan?action=activate&accountIds=${accountIds[0]}`);
+  assert.equal(selected.status, 200);
+  assertAnswersTheSpec('GET', '/api/memory/plan', selected.status, selected.json);
+  const plan = selected.json!.plan as { planDigest: string; accounts: { selected: boolean; name: string }[]; consent: string[] };
+  assert.deepEqual(plan.accounts.map(a => a.selected), [false, true]);
+  assert.ok(plan.consent.join(' ').includes(plan.accounts[1]!.name));
+  const stale = await confirm('activate', { accountIds, planDigest: all.planDigest });
+  assert.equal(stale.status, 409);
+  assertAnswersTheSpec('POST', '/api/memory/actions/{memoryAction}', stale.status, stale.json);
+  nothingRan(h);
+  const queued = await confirm('activate', { accountIds, planDigest: plan.planDigest });
+  assert.equal(queued.status, 202);
+  assertAnswersTheSpec('POST', '/api/memory/actions/{memoryAction}', queued.status, queued.json);
+  await h.executor.idle('local');
+  assert.deepEqual(h.sp.calls.filter(c => c.args.includes('setup')).map(c => c.options.env?.CLAUDE_CONFIG_DIR), [h.b]);
+});
+
+test('#742/AC-1 AC-2 explicit empty activation or individual deactivation never runs', async () => {
+  const h = use();
+  const initial = await get('/api/memory/plan?action=activate');
+  const plan = initial.json!.plan as { accounts: { id: string }[]; planDigest: string };
+  for (const [id, accountIds] of [['activate', []], ['deactivate', [plan.accounts[0]!.id]]] as const) {
+    const refused = await confirm(id, { planDigest: plan.planDigest, accountIds });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.json!.reason, 'rejected');
+    assertAnswersTheSpec('POST', '/api/memory/actions/{memoryAction}', refused.status, refused.json);
+  }
+  nothingRan(h);
+});
+
+
+test('#742 the public refusal enum retains the pre-selection contract baseline', () => {
+  const properties = readSpec().components?.schemas?.MemoryActionRefusal?.properties;
+  assert.ok(typeof properties === 'object' && properties !== null && 'reason' in properties);
+  const reason = properties.reason;
+  assert.ok(typeof reason === 'object' && reason !== null && 'enum' in reason);
+  assert.deepEqual(reason.enum, [
+    'invalid-query', 'invalid-body', 'local-only', 'stale-plan', 'acknowledgment-required',
+    'no-binary', 'state-unknown', 'already-running', 'not-running', 'not-stopped', 'no-accounts',
+    'not-installed', 'unsupported-platform', 'unavailable', 'failed', 'exit', 'timeout', 'rejected',
+  ]);
 });
