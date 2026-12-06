@@ -13,7 +13,7 @@ export interface CredentialCoordinator {
   withExclusive<T>(identity: CredentialIdentity, operation: () => Promise<T>, options?: { signal?: AbortSignal; waitMs?: number }): Promise<CoordinationResult<T>>;
 }
 interface CoordinatorOptions {
-  /** Fixture seam only. Production callers must use the OS-user root. */
+  /** #781 Fixture seam only. Production callers must use the OS-user root. */
   root?: string;
   verifyFilesystem?: (directory: string) => Promise<boolean>;
   waitMs?: number;
@@ -23,7 +23,7 @@ interface CoordinatorOptions {
 }
 type PathResult = { ok: true; path: string; snapshot: Stats } | { ok: false; reason: CoordinationFailure };
 
-/** No environment override: every installation of this OS user uses the same domain. */
+/** #781 No environment override: every installation of this OS user uses the same domain. */
 export function credentialCoordinationRoot(): string {
   return join(userInfo().homedir, '.ahrena-console', 'credential-coordination', 'v1');
 }
@@ -37,7 +37,7 @@ function busy(error: unknown): boolean {
 function sameFile(left: Stats, right: Stats): boolean { return left.dev === right.dev && left.ino === right.ino; }
 function safeOwner(info: Stats, uid: number): boolean { return info.uid === uid || info.uid === 0; }
 function safeAncestor(info: Stats, uid: number): boolean {
-  // Root-owned sticky temporary directories permit fixtures without allowing a peer to replace their root.
+  // #781 Root-owned sticky temporary directories permit fixtures without allowing a peer to replace their root.
   return info.isDirectory() && safeOwner(info, uid) && ((info.mode & 0o022) === 0 || (info.uid === 0 && (info.mode & 0o1000) !== 0));
 }
 function privateDirectory(info: Stats, uid: number): boolean { return info.isDirectory() && info.uid === uid && (info.mode & 0o7777) === 0o700; }
@@ -60,11 +60,11 @@ async function validateDirectories(root: string, managedParent: string, uid: num
   return true;
 }
 
-/** Bounded, shell-free Darwin metadata command. Neither raw output nor errors leave this adapter. */
+/** #781 Bounded, shell-free Darwin metadata command. Neither raw output nor errors leave this adapter. */
 function metadata(bin: string, args: string[], input?: string): Promise<string | null> {
   return new Promise((done) => {
     const child = execFile(bin, args, { timeout: 3_000, maxBuffer: 64 * 1024, encoding: 'utf8', env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' } }, (error, stdout) => done(error ? null : stdout));
-    child.stdin?.on('error', () => undefined); // Exiting before stdin is read is handled by the command result.
+    child.stdin?.on('error', () => undefined); // #781 Exiting before stdin is read is handled by the command result.
     child.stdin?.end(input ?? '');
   });
 }
@@ -101,12 +101,12 @@ export async function verifyCredentialFilesystem(directory: string, options: Fil
     const type = options.filesystemType ? await options.filesystemType(directory) : (await statfs(directory)).type;
     return [0xef53, 0x58465342, 0x9123683e, 0x01021994].includes(type);
   } catch {
-    // Unsupported metadata, malformed output, and unavailable commands all fail closed.
+    // #781 Unsupported metadata, malformed output, and unavailable commands all fail closed.
     return false;
   }
 }
 
-/** A dedicated SQLite writer transaction holds OS ownership across the awaited callback.
+/** #781 A dedicated SQLite writer transaction holds OS ownership across the awaited callback.
  * The database has no application tables and is never removed, renamed, or reclaimed.
  * SQLite opens by path: hostile replacement by the same OS user is outside ADR0028.
  */
@@ -145,7 +145,7 @@ export class SharedCredentialCoordinator implements CredentialCoordinator {
     } catch {
       return { ok: false, reason: 'coordination_failed' };
     } finally {
-      // runOperation closes acquired handles and reports cleanup failures. This covers pre-acquisition exits.
+      // #781 runOperation closes acquired handles and reports cleanup failures. This covers pre-acquisition exits.
       try { if (database?.isOpen) database.close(); }
       catch { return { ok: false, reason: 'coordination_failed' }; }
     }

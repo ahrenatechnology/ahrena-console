@@ -11,4 +11,4 @@ const result = await coordinator.withExclusive(identity, async () => {
   await gate;
   return 'completed';
 });
-process.send?.({ event: 'result', result }, () => process.disconnect());
+process.send?.({ event: 'result', result }, undefined, undefined, () => process.disconnect());

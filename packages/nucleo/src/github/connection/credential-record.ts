@@ -16,7 +16,7 @@ export interface CredentialRecord {
   origin: 'device-flow' | 'legacy';
   lifecycle?: { kind: 'rotation-pending'; operationId: string; sourceRevision: number } | { kind: 'reauthorization-required'; reason: 'rejected' | 'forbidden' };
   lastRotationId?: string;
-  legacyCleanup?: boolean;
+  legacyCleanup?: boolean | { token: string };
   accessToken: string;
   scopes: string[];
   refresh?: { token: string; accessExpiresAt: string; expiresAt: string };
@@ -66,7 +66,7 @@ function validRecord(value: unknown): value is CredentialRecord {
   if (!object(value) || !keys(value, ['version', 'identity', 'revision', 'updatedAt', 'origin', 'accessToken', 'scopes', 'refresh', 'lifecycle', 'lastRotationId', 'legacyCleanup'])) return false;
   if (value.version !== 1 || !isCredentialIdentity(value.identity) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 || !instant(value.updatedAt) || !['device-flow', 'legacy'].includes(String(value.origin))) return false;
   if (typeof value.accessToken !== 'string' || !TOKEN.test(value.accessToken) || !Array.isArray(value.scopes) || value.scopes.length > 64 || !value.scopes.every((s) => typeof s === 'string' && /^[A-Za-z0-9:_-]{1,100}$/.test(s))) return false;
-  if ('legacyCleanup' in value && typeof value.legacyCleanup !== 'boolean') return false;
+  if ('legacyCleanup' in value && typeof value.legacyCleanup !== 'boolean' && !(object(value.legacyCleanup) && keys(value.legacyCleanup, ['token']) && typeof value.legacyCleanup.token === 'string' && TOKEN.test(value.legacyCleanup.token))) return false;
   if ('lastRotationId' in value && (typeof value.lastRotationId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(value.lastRotationId))) return false;
   if ('lifecycle' in value) {
     const l = value.lifecycle;
@@ -91,7 +91,7 @@ export function encodeCredentialRecord(identity: CredentialIdentity, value: unkn
     revision: value.revision, updatedAt: value.updatedAt, origin: value.origin, accessToken: value.accessToken, scopes: [...value.scopes],
     ...(value.lifecycle ? { lifecycle: { ...value.lifecycle } } : {}),
     ...(value.lastRotationId ? { lastRotationId: value.lastRotationId } : {}),
-    ...(value.legacyCleanup !== undefined ? { legacyCleanup: value.legacyCleanup } : {}),
+    ...(value.legacyCleanup !== undefined ? { legacyCleanup: typeof value.legacyCleanup === 'object' ? { token: value.legacyCleanup.token } : value.legacyCleanup } : {}),
     ...(value.refresh ? { refresh: { token: value.refresh.token, accessExpiresAt: value.refresh.accessExpiresAt, expiresAt: value.refresh.expiresAt } } : {}),
   };
   const encoded = `v1.${Buffer.from(JSON.stringify(record)).toString('base64url')}`;

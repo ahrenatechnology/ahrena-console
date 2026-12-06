@@ -132,7 +132,7 @@ export class OsCredentialRecordStore implements CredentialRecordStore {
   }
 }
 
-/** Enumeration projects validated identity only; encoded credentials never leave the adapter. */
+/** #781 Enumeration projects validated identity only; encoded credentials never leave the adapter. */
 function recordIdentity(encoded: string): CredentialIdentity | null {
   try {
     if (encoded.length > 16_384 || !/^v1\.[A-Za-z0-9_-]+$/.test(encoded)) return null;

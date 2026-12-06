@@ -39,3 +39,10 @@ test('#781/AC-4 lifecycle intent is bounded and its source revision must precede
     assert.equal(encodeCredentialRecord(identity, { ...record, lifecycle }).ok, false);
   }
 });
+
+test('#781/AC-7 cleanup token is bounded and exists only in the private envelope', () => {
+  const value = { ...record, legacyCleanup: { token: 'gho_cleanup_sentinel' } };
+  const encoded = encodeCredentialRecord(identity, value); assert.ok(encoded.ok);
+  assert.deepEqual(decodeCredentialRecord(identity, encoded.value), { ok: true, record: value });
+  for (const legacyCleanup of [{ token: '\nunsafe' }, { token: 'x'.repeat(256) }, { token: 'safe', other: true }]) assert.equal(encodeCredentialRecord(identity, { ...record, legacyCleanup }).ok, false);
+});

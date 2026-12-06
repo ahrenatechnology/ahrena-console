@@ -6,6 +6,7 @@ import { GithubAuthError, type DeviceFlowClient, type RefreshCapability } from '
 import type { CredentialVault } from './vault.ts';
 
 export type CredentialResult = { ok: true; record: CredentialRecord } | { ok: false; reason: 'missing' | 'cancelled' | 'vault_error' | 'credential_busy' | 'reauthorization_required' | 'forbidden' | 'transient' | 'invalid_identity' };
+export type CredentialMutationResult = { ok: true } | { ok: false; reason: 'vault_error' | 'credential_busy' };
 type Current = () => boolean;
 export interface CredentialManagerOptions {
   store: CredentialRecordStore;
@@ -17,7 +18,7 @@ export interface CredentialManagerOptions {
   refreshSkewMs?: number;
 }
 
-/** All shared writes and reads participate in one identity lock. No cached token bypasses it. */
+/** #781 All shared writes and reads participate in one identity lock. No cached token bypasses it. */
 export class CredentialManager {
   private readonly options: CredentialManagerOptions;
   private readonly now: () => number;
@@ -52,52 +53,51 @@ export class CredentialManager {
       if (!current()) return { ok: false, reason: 'cancelled' };
       const read = await this.options.store.read(identity);
       if (!read.ok) return { ok: false, reason: 'vault_error' };
-      const legacy = await this.options.legacy.get(identity.account);
+      const legacy = this.options.allowLegacyMigration ? await this.options.legacy.get(identity.account) : null;
       const record: CredentialRecord = {
-        ...(legacy ? { legacyCleanup: true } : {}),
+        ...(legacy ? { legacyCleanup: { token: legacy } } : {}),
         version: 1, identity, revision: (read.record?.revision ?? 0) + 1, updatedAt: new Date(this.now()).toISOString(), origin: 'device-flow', accessToken: token, scopes,
         ...(refresh ? { refresh: { token: refresh.token, accessExpiresAt: new Date(refresh.accessExpiresAt).toISOString(), expiresAt: new Date(refresh.expiresAt).toISOString() } } : {}),
       };
       if (!current()) return { ok: false, reason: 'cancelled' };
       if (!await this.persist(identity, record)) return { ok: false, reason: 'vault_error' };
       if (!current()) {
-        // Still own this identity; no newer writer can have entered. Remove only our exact successor.
+        // #781 Still own this identity; no newer writer can have entered. Remove only our exact successor.
         await this.options.store.remove(identity);
         return { ok: false, reason: 'cancelled' };
       }
-      if (legacy) {
-        if (await this.options.legacy.get(identity.account) !== legacy) return { ok: false, reason: 'vault_error' };
-        await this.options.legacy.delete(identity.account);
-        record.legacyCleanup = false;
-        record.revision++;
-        if (!current()) return { ok: false, reason: 'cancelled' };
-        if (!await this.persist(identity, record)) return { ok: false, reason: 'vault_error' };
-      }
+      const cleaned = await this.finishMigration(identity, record, current);
+      if (!cleaned.ok) return cleaned;
       this.retryAt.delete(credentialIdentityKey(identity));
       this.rejectedLegacy.delete(credentialIdentityKey(identity));
-      return current() ? { ok: true, record } : { ok: false, reason: 'cancelled' };
+      return current() ? cleaned : { ok: false, reason: 'cancelled' };
     });
   }
 
-  async disconnect(identity: CredentialIdentity): Promise<{ ok: true } | { ok: false; reason: string }> {
-    const result = await this.options.coordinator.withExclusive(identity, async () => {
+  async disconnect(identity: CredentialIdentity): Promise<CredentialMutationResult> {
+    const result = await this.options.coordinator.withExclusive(identity, async (): Promise<CredentialMutationResult> => {
       const removed = await this.options.store.remove(identity);
       if (!removed.ok) return { ok: false as const, reason: 'vault_error' };
-      try { await this.options.legacy.delete(identity.account); }
+      try { if (this.options.allowLegacyMigration) await this.options.legacy.delete(identity.account); }
       catch { return { ok: false as const, reason: 'vault_error' }; }
       return { ok: true as const };
     });
     return result.ok ? result.value : { ok: false, reason: 'credential_busy' };
   }
 
-  /** Switching accounts retires only the credential that this connection actually replaced. */
-  async retire(identity: CredentialIdentity, expectedToken: string): Promise<void> {
-    await this.options.coordinator.withExclusive(identity, async () => {
+  /** #781 account switching retires only the credential that this connection actually replaced. */
+  async retire(identity: CredentialIdentity, expectedToken: string): Promise<CredentialMutationResult> {
+    const result = await this.options.coordinator.withExclusive(identity, async (): Promise<CredentialMutationResult> => {
       const read = await this.options.store.read(identity);
-      if (!read.ok || (read.record && read.record.accessToken !== expectedToken)) return;
-      if (read.record) await this.options.store.remove(identity);
-      if (await this.options.legacy.get(identity.account) === expectedToken) await this.options.legacy.delete(identity.account);
+      if (!read.ok) return { ok: false, reason: 'vault_error' };
+      if (read.record && read.record.accessToken !== expectedToken) return { ok: true };
+      if (read.record && !(await this.options.store.remove(identity)).ok) return { ok: false, reason: 'vault_error' };
+      try {
+        if (this.options.allowLegacyMigration && await this.options.legacy.get(identity.account) === expectedToken) await this.options.legacy.delete(identity.account);
+      } catch { return { ok: false, reason: 'vault_error' }; }
+      return { ok: true };
     });
+    return result.ok ? result.value : { ok: false, reason: 'credential_busy' };
   }
 
   async reconcileRejection(identity: CredentialIdentity, rejected: string, current: Current = () => true): Promise<CredentialResult> {
@@ -121,7 +121,7 @@ export class CredentialManager {
   private async persist(identity: CredentialIdentity, record: CredentialRecord): Promise<boolean> {
     const expected = encodeCredentialRecord(identity, record);
     if (!expected.ok) return false;
-    // A failed write can still have reached the vault. Only exact readback establishes success.
+    // #781 A failed write can still have reached the vault. Only exact readback establishes success.
     await this.options.store.replace(identity, record);
     const read = await this.options.store.read(identity);
     if (!read.ok || !read.record) return false;
@@ -146,7 +146,7 @@ export class CredentialManager {
         if (!await this.persist(identity, terminal)) return { ok: false, reason: 'vault_error' };
         return { ok: false, reason: refreshed.reason === 'forbidden' ? 'forbidden' : 'reauthorization_required' };
       }
-      // Even a transient HTTP result does not prove that the single-use token survived. Never replay.
+      // #781 Even a transient HTTP result does not prove that the single-use token survived. Never replay.
       return { ok: false, reason: 'reauthorization_required' };
     }
     let user;
@@ -172,7 +172,7 @@ export class CredentialManager {
     if (!token) return { ok: false, reason: 'missing' };
     if (!current()) return { ok: false, reason: 'cancelled' };
     const record: CredentialRecord = { version: 1, identity, revision: 1, updatedAt: new Date(this.now()).toISOString(), origin: 'legacy', accessToken: token, scopes: [] };
-    if (!this.options.allowLegacyMigration) return { ok: true, record }; // compatibility only; never assigned refresh capability
+    if (!this.options.allowLegacyMigration) return { ok: true, record }; // #781 compatibility only; never assigned refresh capability
     let user;
     try { user = await this.options.client.user(token); }
     catch (error) {
@@ -182,17 +182,19 @@ export class CredentialManager {
     }
     if (!current()) return { ok: false, reason: 'cancelled' };
     if (user.login.toLowerCase() !== identity.account) return { ok: false, reason: 'reauthorization_required' };
-    const migrating: CredentialRecord = { ...record, scopes: user.scopes, legacyCleanup: true };
+    const migrating: CredentialRecord = { ...record, scopes: user.scopes, legacyCleanup: { token } };
     if (!await this.persist(identity, migrating)) return { ok: false, reason: 'vault_error' };
     return this.finishMigration(identity, migrating, current);
   }
 
   private async finishMigration(identity: CredentialIdentity, record: CredentialRecord, current: Current): Promise<CredentialResult> {
     if (!record.legacyCleanup) return { ok: true, record };
+    if (!this.options.allowLegacyMigration) return { ok: false, reason: 'vault_error' };
+    const expected = typeof record.legacyCleanup === 'object' ? record.legacyCleanup.token : record.accessToken;
     if (!current()) return { ok: false, reason: 'cancelled' };
     try {
       const legacy = await this.options.legacy.get(identity.account);
-      if (legacy !== null && legacy !== record.accessToken) return { ok: false, reason: 'vault_error' };
+      if (legacy !== null && legacy !== expected) return { ok: false, reason: 'vault_error' };
       if (legacy !== null) await this.options.legacy.delete(identity.account);
     } catch { return { ok: false, reason: 'vault_error' }; }
     if (!current()) return { ok: false, reason: 'cancelled' };

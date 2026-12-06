@@ -139,3 +139,46 @@ test('#781/AC-2 account replacement cleanup cannot delete a peer successor', asy
   await s.manager.retire(identity, record.accessToken);
   const current = await s.store.read(identity); assert.ok(current.ok && current.record?.accessToken === 'gho_new_fixture');
 });
+
+test('#781/AC-7 foreign authorization, disconnect and retirement preserve unbound legacy', async () => {
+  const s = setup(); await s.legacy.set(identity.account, 'gho_legacy_fixture');
+  const manager = new CredentialManager({ ...s, allowLegacyMigration: false, now: () => now });
+  assert.ok((await manager.authorize(identity, 'gho_new_fixture', [], undefined, () => true)).ok);
+  assert.equal(await s.legacy.get(identity.account), 'gho_legacy_fixture');
+  await manager.retire(identity, 'gho_new_fixture');
+  assert.equal(await s.legacy.get(identity.account), 'gho_legacy_fixture');
+  assert.deepEqual(await manager.disconnect(identity), { ok: true });
+  assert.equal(await s.legacy.get(identity.account), 'gho_legacy_fixture');
+});
+
+test('#781/AC-7 authorization cleanup resumes after delete failure and restart', async () => {
+  const s = setup(); await s.legacy.set(identity.account, 'gho_legacy_fixture');
+  const remove = s.legacy.delete.bind(s.legacy);
+  s.legacy.delete = async () => { throw new Error('synthetic deletion failure'); };
+  assert.equal((await s.manager.authorize(identity, 'gho_new_fixture', [], undefined, () => true)).ok, false);
+  s.legacy.delete = remove;
+  const restarted = new CredentialManager({ ...s, now: () => now, allowLegacyMigration: true });
+  const result = await restarted.token(identity);
+  assert.ok(result.ok && result.record.accessToken === 'gho_new_fixture');
+  assert.equal(await s.legacy.get(identity.account), null);
+  assert.ok(result.ok && !result.record.legacyCleanup);
+});
+
+test('#781/AC-7 restart cleanup refuses a changed legacy item', async () => {
+  const s = setup(); await s.legacy.set(identity.account, 'gho_legacy_fixture');
+  const remove = s.legacy.delete.bind(s.legacy);
+  s.legacy.delete = async () => { throw new Error('synthetic deletion failure'); };
+  await s.manager.authorize(identity, 'gho_new_fixture', [], undefined, () => true);
+  s.legacy.delete = remove; await s.legacy.set(identity.account, 'gho_peer_fixture');
+  const restarted = new CredentialManager({ ...s, now: () => now, allowLegacyMigration: true });
+  assert.deepEqual(await restarted.token(identity), { ok: false, reason: 'vault_error' });
+  assert.equal(await s.legacy.get(identity.account), 'gho_peer_fixture');
+});
+
+test('#781/AC-2 retirement reports store and coordination failures', async () => {
+  const s = setup(); await s.store.replace(identity, record);
+  s.store.remove = async () => ({ ok: false, reason: 'remove_failed' });
+  assert.deepEqual(await s.manager.retire(identity, record.accessToken), { ok: false, reason: 'vault_error' });
+  const manager = new CredentialManager({ ...s, coordinator: { withExclusive: async () => ({ ok: false, reason: 'credential_busy' }) } });
+  assert.deepEqual(await manager.retire(identity, record.accessToken), { ok: false, reason: 'credential_busy' });
+});

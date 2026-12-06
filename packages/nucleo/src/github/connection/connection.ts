@@ -5,7 +5,7 @@
 // `AHRENA_CONSOLE_GITHUB_SOURCE` > settings `github.source` > `console`.
 //
 // Console source: the active login is the setting `github.login`; its secret is read from the vault
-// through the shared credential manager for OS vaults; each managed read rechecks the vault. With no login, a vault holding exactly one account is
+// #781 through the shared credential manager for OS vaults; each managed read rechecks the vault. With no login, a vault holding exactly one account is
 // adopted (one connection per machine, §3). After a credential is loaded, `/user` is called once to
 // learn the granted scopes, and the organizations are checked in the background, best effort: the
 // ones the token sees, and the ones known to restrict the app (#336). Every call to the GitHub API goes through the single call queue (0001).
@@ -252,7 +252,7 @@ export class GithubConnection {
 
   // ---- credential provider ----
 
-  /** The active credential, renewed before expiry under the shared lock, or `GithubNotConnectedError`. */
+  /** #781 the active credential, renewed before expiry under the shared lock, or `GithubNotConnectedError`. */
   async token(): Promise<string> {
     if (this.staticUnavailable()) throw new GithubNotConnectedError();
     await this.ensureCredential();
@@ -697,7 +697,10 @@ export class GithubConnection {
     // Reconnected as another login: the previous entry goes, so no live token outlives its use.
     if (previous && previous !== user.login) {
       if (this.manager) {
-        if (previousToken) await this.manager.retire(this.identity(previous), previousToken);
+        if (previousToken) {
+          const retired = await this.manager.retire(this.identity(previous), previousToken);
+          if (!retired.ok) this.log(`github: previous credential retirement failed (${retired.reason})`);
+        }
       } else await this.vault!.delete(previous).catch(() => this.log('github: the previous vault entry could not be deleted'));
     }
     if (changed) this.onIdentityChange();

@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { fork, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { FIXTURE_IDENTITY as identity, FIXTURE_NOW as now, OLD_ACCESS, NEW_ACCESS, OLD_REFRESH, NEW_REFRESH, fixtureStore, fixtureConnection } from './connection-renewal.fixture.ts';
-import { MemoryInstallationSettings } from '../../settings/installation-settings.ts';
-import { MemoryVault } from './vault.ts';
+import { MemoryInstallationSettings } from '../../../src/settings/installation-settings.ts';
+import { MemoryVault } from '../../../src/github/connection/vault.ts';
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'github-runtime-')));
@@ -80,7 +80,7 @@ test('#781/AC-7 a new installation discovers exactly one eligible versioned iden
   let refreshes = 0;
   const settings = new MemoryInstallationSettings();
   const { connection } = fixtureConnection(root, { store, settings, onRefresh: async () => { refreshes++; } });
-  // fixtureConnection sets a known login; delete it to model a fresh installation.
+  // #781 fixtureConnection sets a known login; delete it to model a fresh installation.
   settings.delete('github.login');
   t.after(() => connection.close());
   assert.equal(await connection.token(), NEW_ACCESS);
@@ -151,9 +151,26 @@ test('#781/AC-6 external gh source never reads, migrates or rotates versioned cr
   const { root, store } = await fixture(t);
   store.read = async () => assert.fail('gh must not access managed records');
   store.replace = async () => assert.fail('gh must not mutate managed records');
-  const { GithubConnection } = await import('./connection.ts');
+  const { GithubConnection } = await import('../../../src/github/connection/connection.ts');
   const connection = new GithubConnection({ vault: new MemoryVault(), recordStore: store, settings: new MemoryInstallationSettings(), env: { AHRENA_CONSOLE_GITHUB_SOURCE: 'gh' }, ghInstalled: () => true, ghToken: async () => OLD_ACCESS, fetch: async () => Response.json({ login: 'fixture-user' }) });
   t.after(() => connection.close());
   assert.equal(await connection.token(), OLD_ACCESS); await connection.idle();
   assert.equal(connection.credentialSource(), 'gh');
+});
+
+test('#781/AC-2 account replacement reports a failed retirement without deleting the successor', async (t) => {
+  const { root, store } = await fixture(t);
+  const read = await store.read(identity); assert.ok(read.ok && read.record);
+  const { refresh: _refresh, ...nonExpiring } = read.record;
+  await store.replace(identity, nonExpiring);
+  const logs: string[] = []; const timers: (() => void)[] = [];
+  const { connection } = fixtureConnection(root, { store, logs, timers, noRefresh: true, userLogin: (token) => token === OLD_ACCESS ? identity.account : 'second-fixture' });
+  t.after(() => connection.close());
+  assert.equal(await connection.token(), OLD_ACCESS); await connection.idle();
+  store.remove = async () => ({ ok: false, reason: 'remove_failed' });
+  await connection.start(); timers.shift()!(); await connection.idle();
+  assert.equal(await connection.token(), NEW_ACCESS);
+  assert.ok(logs.includes('github: previous credential retirement failed (vault_error)'));
+  const previous = await store.read(identity); assert.ok(previous.ok && previous.record?.accessToken === OLD_ACCESS);
+  const successor = await store.read({ ...identity, account: 'second-fixture' }); assert.ok(successor.ok && successor.record?.accessToken === NEW_ACCESS);
 });
