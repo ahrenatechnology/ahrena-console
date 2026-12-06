@@ -136,3 +136,47 @@ test('#781/AC-1 production coordination domain ignores installation and environm
 test('#781/AC-5 actual platform verifier rejects unavailable paths', async () => {
   assert.equal(await verifyCredentialFilesystem(join(folder(), 'absent')), false);
 });
+
+test('#781/AC-5 Darwin filesystem metadata fails closed on malformed, remote and mismatched devices', async () => {
+  const directory = '/synthetic-directory';
+  const listing = 'Filesystem 512-blocks Used Available Capacity Mounted on\n/dev/disk3s1 100 20 80 20% /synthetic-directory\n';
+  const valid = JSON.stringify({ FilesystemType: 'apfs', DeviceNode: '/dev/disk3s1' });
+  const cases = [
+    { listing, json: valid, device: 42, expected: true },
+    { listing: 'malformed', json: valid, device: 42, expected: false },
+    { listing: listing.replace('/dev/disk3s1', 'server:/remote'), json: valid, device: 42, expected: false },
+    { listing, json: '{broken', device: 42, expected: false },
+    { listing, json: JSON.stringify({ FilesystemType: 'nfs', DeviceNode: '/dev/disk3s1' }), device: 42, expected: false },
+    { listing, json: JSON.stringify({ FilesystemType: 'apfs', DeviceNode: '/dev/disk9s1' }), device: 42, expected: false },
+    { listing, json: valid, device: 43, expected: false },
+    { listing, json: 'x'.repeat(65_537), device: 42, expected: false },
+    { listing, json: null, device: 42, expected: false },
+  ];
+  for (const sample of cases) {
+    const calls: string[] = [];
+    const result = await verifyCredentialFilesystem(directory, {
+      platform: 'darwin',
+      run: async (bin, args, input) => {
+        calls.push(bin);
+        if (bin === '/bin/df') { assert.deepEqual(args, ['-P', directory]); return sample.listing; }
+        if (bin === '/usr/sbin/diskutil') { assert.deepEqual(args, ['info', '-plist', '/dev/disk3s1']); return '<synthetic-plist/>'; }
+        assert.equal(bin, '/usr/bin/plutil'); assert.deepEqual(args, ['-convert', 'json', '-o', '-', '--', '-']);
+        assert.equal(input, '<synthetic-plist/>'); return sample.json;
+      },
+      deviceStat: async (path) => ({ dev: path === directory ? 42 : 0, rdev: sample.device }),
+    });
+    assert.equal(result, sample.expected);
+    assert.ok(calls.length <= 3);
+  }
+  assert.equal(await verifyCredentialFilesystem(directory, { platform: 'darwin', run: async () => { throw new Error('synthetic-private'); } }), false);
+});
+
+test('#781/AC-5 Linux filesystem allowlist rejects network, overlay and unknown magic values', async () => {
+  for (const type of [0xef53, 0x58465342, 0x9123683e, 0x01021994]) {
+    assert.equal(await verifyCredentialFilesystem('/synthetic', { platform: 'linux', filesystemType: async () => type }), true);
+  }
+  for (const type of [0x6969, 0xff534d42, 0x65735546, 0x794c7630, 0]) {
+    assert.equal(await verifyCredentialFilesystem('/synthetic', { platform: 'linux', filesystemType: async () => type }), false);
+  }
+  assert.equal(await verifyCredentialFilesystem('/synthetic', { platform: 'win32' }), false);
+});

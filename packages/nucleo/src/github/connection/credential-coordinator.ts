@@ -68,26 +68,37 @@ function metadata(bin: string, args: string[], input?: string): Promise<string |
     child.stdin?.end(input ?? '');
   });
 }
-async function darwinFilesystem(directory: string): Promise<boolean> {
-  const listing = await metadata('/bin/df', ['-P', directory]);
-  const rows = listing?.trim().split('\n');
+type MetadataRunner = (bin: string, args: string[], input?: string) => Promise<string | null>;
+interface FilesystemOptions {
+  platform?: NodeJS.Platform;
+  run?: MetadataRunner;
+  deviceStat?: (path: string) => Promise<{ dev: number; rdev: number }>;
+  filesystemType?: (path: string) => Promise<number>;
+}
+async function darwinFilesystem(directory: string, options: FilesystemOptions): Promise<boolean> {
+  const run = options.run ?? metadata;
+  const deviceStat = options.deviceStat ?? stat;
+  const listing = await run('/bin/df', ['-P', directory]);
+  if (listing === null || listing.length > 64 * 1024) return false;
+  const rows = listing.trim().split('\n');
   if (!rows || rows.length !== 2) return false;
   const device = rows[1]?.trim().split(/\s+/)[0];
   if (!device || !/^\/dev\/disk[0-9]+(?:s[0-9]+)*$/.test(device)) return false;
-  const plist = await metadata('/usr/sbin/diskutil', ['info', '-plist', device]);
-  if (plist === null) return false;
-  const json = await metadata('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', '-'], plist);
-  if (json === null) return false;
+  const plist = await run('/usr/sbin/diskutil', ['info', '-plist', device]);
+  if (plist === null || plist.length > 64 * 1024) return false;
+  const json = await run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', '--', '-'], plist);
+  if (json === null || json.length > 64 * 1024) return false;
   const parsed: unknown = JSON.parse(json);
   if (typeof parsed !== 'object' || parsed === null || !('FilesystemType' in parsed) || !('DeviceNode' in parsed)) return false;
   if (parsed.FilesystemType !== 'apfs' || parsed.DeviceNode !== device) return false;
-  return (await stat(directory)).dev === (await stat(device)).rdev;
+  return (await deviceStat(directory)).dev === (await deviceStat(device)).rdev;
 }
-export async function verifyCredentialFilesystem(directory: string): Promise<boolean> {
+export async function verifyCredentialFilesystem(directory: string, options: FilesystemOptions = {}): Promise<boolean> {
   try {
-    if (process.platform === 'darwin') return await darwinFilesystem(directory);
-    if (process.platform !== 'linux') return false;
-    const { type } = await statfs(directory);
+    const platform = options.platform ?? process.platform;
+    if (platform === 'darwin') return await darwinFilesystem(directory, options);
+    if (platform !== 'linux') return false;
+    const type = options.filesystemType ? await options.filesystemType(directory) : (await statfs(directory)).type;
     return [0xef53, 0x58465342, 0x9123683e, 0x01021994].includes(type);
   } catch {
     // Unsupported metadata, malformed output, and unavailable commands all fail closed.
