@@ -29,3 +29,20 @@ test('#780/AC-2 malformed, unsafe, oversized and partial records fail closed', (
     { ...record, identity: { ...identity, oauthBase: 'https://github.com/?secret=x' } },
   ]) assert.equal(encodeCredentialRecord(identity, value).ok, false);
 });
+
+test('#781/AC-4 lifecycle intent is bounded and its source revision must precede the record', () => {
+  const identity = { apiBase: 'https://api.github.com', oauthBase: 'https://github.com', clientId: 'fixture', account: 'fixture-user' };
+  const record = { version: 1, identity, revision: 2, updatedAt: '2026-12-05T12:00:00.000Z', origin: 'device-flow', accessToken: 'fixture_access', scopes: [], lifecycle: { kind: 'rotation-pending', operationId: 'fixture-operation', sourceRevision: 1 } };
+  const encoded = encodeCredentialRecord(identity, record); assert.ok(encoded.ok);
+  assert.deepEqual(decodeCredentialRecord(identity, encoded.value), { ok: true, record });
+  for (const lifecycle of [{ ...record.lifecycle, sourceRevision: 2 }, { kind: 'ready', secret: 'no' }, { ...record.lifecycle, operationId: '\nunsafe' }]) {
+    assert.equal(encodeCredentialRecord(identity, { ...record, lifecycle }).ok, false);
+  }
+});
+
+test('#781/AC-7 cleanup token is bounded and exists only in the private envelope', () => {
+  const value = { ...record, legacyCleanup: { token: 'gho_cleanup_sentinel' } };
+  const encoded = encodeCredentialRecord(identity, value); assert.ok(encoded.ok);
+  assert.deepEqual(decodeCredentialRecord(identity, encoded.value), { ok: true, record: value });
+  for (const legacyCleanup of [{ token: '\nunsafe' }, { token: 'x'.repeat(256) }, { token: 'safe', other: true }]) assert.equal(encodeCredentialRecord(identity, { ...record, legacyCleanup }).ok, false);
+});

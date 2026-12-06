@@ -71,3 +71,16 @@ jobs:
         run: |
           npm ci
           npx tauri build --debug --bundles app
+
+      # #781: a review artifact tied to this head, not an installed or published release.
+      - name: Archive debug app for review
+        working-directory: apps/desktop
+        run: ditto -c -k --sequesterRsrc --keepParent "src-tauri/target/debug/bundle/macos/Ahrena Console.app" "ahrena-console-debug.zip"
+
+      - name: Upload debug app for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ahrena-console-debug-${{ github.sha }}
+          path: apps/desktop/ahrena-console-debug.zip
+          if-no-files-found: error
+          retention-days: 7

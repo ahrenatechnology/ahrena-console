@@ -13,7 +13,10 @@ export interface CredentialRecord {
   identity: CredentialIdentity;
   revision: number;
   updatedAt: string;
-  origin: 'device-flow';
+  origin: 'device-flow' | 'legacy';
+  lifecycle?: { kind: 'rotation-pending'; operationId: string; sourceRevision: number } | { kind: 'reauthorization-required'; reason: 'rejected' | 'forbidden' };
+  lastRotationId?: string;
+  legacyCleanup?: boolean | { token: string };
   accessToken: string;
   scopes: string[];
   refresh?: { token: string; accessExpiresAt: string; expiresAt: string };
@@ -60,9 +63,18 @@ function instant(value: unknown): value is string {
 }
 
 function validRecord(value: unknown): value is CredentialRecord {
-  if (!object(value) || !keys(value, ['version', 'identity', 'revision', 'updatedAt', 'origin', 'accessToken', 'scopes', 'refresh'])) return false;
-  if (value.version !== 1 || !isCredentialIdentity(value.identity) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 || !instant(value.updatedAt) || value.origin !== 'device-flow') return false;
+  if (!object(value) || !keys(value, ['version', 'identity', 'revision', 'updatedAt', 'origin', 'accessToken', 'scopes', 'refresh', 'lifecycle', 'lastRotationId', 'legacyCleanup'])) return false;
+  if (value.version !== 1 || !isCredentialIdentity(value.identity) || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 || !instant(value.updatedAt) || !['device-flow', 'legacy'].includes(String(value.origin))) return false;
   if (typeof value.accessToken !== 'string' || !TOKEN.test(value.accessToken) || !Array.isArray(value.scopes) || value.scopes.length > 64 || !value.scopes.every((s) => typeof s === 'string' && /^[A-Za-z0-9:_-]{1,100}$/.test(s))) return false;
+  if ('legacyCleanup' in value && typeof value.legacyCleanup !== 'boolean' && !(object(value.legacyCleanup) && keys(value.legacyCleanup, ['token']) && typeof value.legacyCleanup.token === 'string' && TOKEN.test(value.legacyCleanup.token))) return false;
+  if ('lastRotationId' in value && (typeof value.lastRotationId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(value.lastRotationId))) return false;
+  if ('lifecycle' in value) {
+    const l = value.lifecycle;
+    if (!object(l)) return false;
+    if (l.kind === 'rotation-pending') {
+      if (!keys(l, ['kind', 'operationId', 'sourceRevision']) || typeof l.operationId !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(l.operationId) || !Number.isSafeInteger(l.sourceRevision) || Number(l.sourceRevision) < 0 || Number(l.sourceRevision) >= Number(value.revision)) return false;
+    } else if (l.kind !== 'reauthorization-required' || !keys(l, ['kind', 'reason']) || !['rejected', 'forbidden'].includes(String(l.reason))) return false;
+  }
   if (!('refresh' in value)) return true;
   const r = value.refresh;
   return object(r) && keys(r, ['token', 'accessExpiresAt', 'expiresAt']) && typeof r.token === 'string' && TOKEN.test(r.token)
@@ -76,7 +88,10 @@ export function encodeCredentialRecord(identity: CredentialIdentity, value: unkn
   if (credentialIdentityKey(identity) !== credentialIdentityKey(value.identity)) return { ok: false, reason: 'identity_mismatch' };
   const record: CredentialRecord = {
     version: 1, identity: { apiBase: identity.apiBase, oauthBase: identity.oauthBase, clientId: identity.clientId, account: identity.account },
-    revision: value.revision, updatedAt: value.updatedAt, origin: 'device-flow', accessToken: value.accessToken, scopes: [...value.scopes],
+    revision: value.revision, updatedAt: value.updatedAt, origin: value.origin, accessToken: value.accessToken, scopes: [...value.scopes],
+    ...(value.lifecycle ? { lifecycle: { ...value.lifecycle } } : {}),
+    ...(value.lastRotationId ? { lastRotationId: value.lastRotationId } : {}),
+    ...(value.legacyCleanup !== undefined ? { legacyCleanup: typeof value.legacyCleanup === 'object' ? { token: value.legacyCleanup.token } : value.legacyCleanup } : {}),
     ...(value.refresh ? { refresh: { token: value.refresh.token, accessExpiresAt: value.refresh.accessExpiresAt, expiresAt: value.refresh.expiresAt } } : {}),
   };
   const encoded = `v1.${Buffer.from(JSON.stringify(record)).toString('base64url')}`;
