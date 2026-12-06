@@ -74,3 +74,13 @@ test('#779/AC-3 invalid refresh input never leaves the process', async () => {
   const c = new GithubDeviceFlowClient({ clientId: 'synthetic-client', fetch: async () => assert.fail('no HTTP call') });
   assert.deepEqual(await c.refreshToken(''), { ok: false, reason: 'invalid_request', code: 'invalid-refresh-token', status: null });
 });
+
+test('#781/AC-6 device authorization requests offline_access without making it a resource scope', async () => {
+  let body = '';
+  const c = new GithubDeviceFlowClient({ clientId: 'synthetic', fetch: async (_url, init) => {
+    body = String(init?.body);
+    return Response.json({ device_code: 'synthetic-device', user_code: 'ABCD-EFGH', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5 });
+  } });
+  await c.requestCode();
+  assert.equal(new URLSearchParams(body).get('scope'), 'repo read:org project offline_access');
+});

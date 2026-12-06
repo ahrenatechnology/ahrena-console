@@ -59,7 +59,7 @@ describe('#241/AC-2 device flow client', () => {
     const headers = new Headers(r.init?.headers);
     assert.equal(headers.get('accept'), 'application/json');
     assert.equal(headers.get('content-type'), 'application/x-www-form-urlencoded');
-    assert.equal(String(r.init?.body), 'client_id=test-client-id&scope=repo+read%3Aorg+project');
+    assert.equal(String(r.init?.body), 'client_id=test-client-id&scope=repo+read%3Aorg+project+offline_access');
   });
 
   test('review L3: a verification address off GitHub or an odd user code is refused (invalid-response)', async () => {

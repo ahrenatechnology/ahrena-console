@@ -1,6 +1,6 @@
 # 0028 · Registros versionados de credenciais GitHub no cofre do sistema
 
-- **Status:** aceita; adaptadores inativos, sem migração ou renovação automática
+- **Status:** aceita; armazenamento aprovado em #780, ativação e coordenação implementadas em #781
 - **Data:** 2026-12-05
 - **Aprovação:** 2026-12-06, pelo dono do produto
 - **Issue:** [#780](https://github.com/ahrenatechnology/ahrena-console/issues/780), parte de [#778](https://github.com/ahrenatechnology/ahrena-console/issues/778)
@@ -12,7 +12,7 @@ A resposta OAuth pode incluir um par de acesso/renovação e suas expirações. 
 
 ## Decisão
 
-Decisão aprovada, implementada apenas como adaptadores inativos; a ativação depende do gate abaixo.
+A aprovação original de #780 cobre o armazenamento. A implementação de #781 aplica os gates de coordenação descritos abaixo, dentro do escopo solicitado pelo dono do produto.
 
 Um namespace separado, `dev.ahrena.console.github.credentials.v1`, guarda um registro por identidade canônica composta por endpoints HTTPS da API e OAuth, client id e login validado. A chave é SHA-256 dessa tupla sem tokens. O documento repete a identidade e toda leitura confere a vinculação. A validação exige campos conhecidos, limites e timestamps UTC; não deduz renovação pelo prefixo do token.
 
@@ -20,7 +20,7 @@ O registro contém versão, revisão, instante de atualização, origem device-f
 
 macOS e Linux substituem o par como um único valor e verificam leitura exata antes de informar sucesso. Segredos entram somente por stdin, nunca argv. Erros contêm somente códigos fixos. Read-back não é compare-and-swap e não é transação com GitHub. O adaptador de memória é apenas para fixtures. Não há tabela SQLite, histórico de tokens ou fallback em arquivo.
 
-Nenhum adaptador novo é instanciado por `chooseVault` ou pela conexão nesta camada. O cofre antigo continua legível e não é reescrito. Não existe adoção automática de um token legado sem informações de host/client id.
+Em #780 os adaptadores permaneceram inativos. Em #781, GithubConnection compõe o armazenamento versionado para os cofres do sistema; o modo memory continua voltado a simuladores e testes. O cofre antigo é migrado somente após validar a conta no provider e client id padrão conhecidos; overrides mantêm compatibilidade sem receber capacidade de renovação por inferência.
 
 ## Gate para ativação em #781
 
@@ -35,3 +35,17 @@ Migração futura: ler v1 primeiro, nunca cair para legado quando v1 é inválid
 ## Consequências
 
 Fixtures usam somente tokens sintéticos e executores falsos. Cobrem identidade errada, payload inválido ou excessivo, alfabeto seguro, erros do executor, substituição e verificação nos dois protocolos. Não comprovam durabilidade real do Keychain/Secret Service, prompts ou locks entre processos. Nenhuma conta real foi acessada. Nenhuma promessa de conexão ininterrupta cobre revogação, política SSO ou falha entre rotação remota e persistência local.
+
+## Activation protocol implemented in #781
+
+Participating cores use one `SharedCredentialCoordinator` per OS-user/provider/client/account identity. Its persistent SQLite file lives below the OS account home (not HOME, data-dir or app installation overrides). `BEGIN IMMEDIATE` stays open across the awaited operation; zero SQLite busy timeout plus bounded asynchronous retry keeps the event loop responsive. A waiting caller may time out; a live owner is never evicted and its inode is never replaced. Process death releases the OS lock. No application table, credential, token hash, or rotation intent enters this database.
+
+The path checks reject symlinks, unsafe permissions and ownership, and verify a supported local filesystem: APFS on macOS; ext, XFS, Btrfs or tmpfs on Linux. Unknown/network filesystems fail closed. Same-user malicious replacement is outside the claimed boundary. The fixture root injection is not a production environment override.
+
+Each lock acquisition rereads the OS vault. The record adds `rotation-pending` (operation ID and source revision), `reauthorization-required` (fixed reason), and `lastRotationId`. Missing lifecycle means ready, preserving #780 records. A pending marker is written and exactly read back **before** the OAuth POST. An uncertain response or process death leaves that marker inaccessible and never replays the potentially consumed refresh token. A completed, verified successor can be adopted after restart. Old 401 responses do not invalidate a successor; 403 permission and SAML failures do not trigger renewal or replay a write.
+
+Legacy migration validates `/user`, writes and verifies v1, then deletes only the unchanged legacy item. `legacyCleanup` makes a partial migration explicit and blocks renewal until retirement succeeds. Invalid/pending v1 never falls back. Enumeration projects only validated identities and first boot adopts exactly one eligible identity. Explicit disconnect retains the existing installation null marker and serializes shared deletion. Generation checks prevent late publication after disconnect or source changes.
+
+Managed device authorization requests optional `offline_access`; it is not a required resource scope and is never added to refresh grants. Providers may omit refresh capability, including Enterprise variants; such credentials remain non-refreshable. The external `gh` source is never migrated or renewed. Existing tokens do not gain refresh capability by enabling this runtime. See [GitHub OAuth authorization](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps).
+
+Synthetic acceptance composes GithubConnection, the real OAuth parser, OS-vault adapters with a synthetic executor, and actual SQLite coordination. It covers 20 readers, two independent processes, restart after forced process death at intent/POST/successor checkpoints, exact readback, migration, disconnect, old 401 and secret sentinels. These fixtures do not establish real Keychain/Secret Service durability or prompt behavior. No real login, credential access, updater, installation or deployment is part of #781. The app CI attaches a debug artifact for the reviewed head; installation remains a separate, pending action.

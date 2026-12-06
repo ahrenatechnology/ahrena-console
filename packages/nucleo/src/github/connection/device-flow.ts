@@ -116,7 +116,7 @@ export class GithubDeviceFlowClient implements DeviceFlowClient {
   }
 
   async requestCode(): Promise<DeviceCode> {
-    const { status, body } = await this.form('/login/device/code', { client_id: this.clientId, scope: GITHUB_SCOPES.join(' ') });
+    const { status, body } = await this.form('/login/device/code', { client_id: this.clientId, scope: [...GITHUB_SCOPES, 'offline_access'].join(' ') });
     const error = machineCode(body?.error);
     if (status !== 200 || error) throw new GithubAuthError(error ?? `http-${status}`, status);
     const { device_code, user_code, verification_uri, expires_in, interval } = body ?? {};

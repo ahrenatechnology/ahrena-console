@@ -38,7 +38,7 @@
       "condition": "CON-1"
     },
     "persistence": {
-      "decision": "Local state lives in SQLite through node:sqlite (synchronous, STRICT tables) behind the storage port; every write runs in one immediateTransaction (BEGIN IMMEDIATE, commit or rollback); append-only by preference, otherwise upsert with history near the entity (table-modes.json).",
+      "decision": "Local state lives in SQLite through node:sqlite (synchronous, STRICT tables) behind the storage port; every write runs in one immediateTransaction (BEGIN IMMEDIATE, commit or rollback); append-only by preference, otherwise upsert with history near the entity (table-modes.json). Exception (ADR0028, #781): GitHub secrets live only in versioned OS-vault records. A separate persistent SQLite file per credential identity holds an awaited lock-only transaction, with no application tables or secrets; it is not passed to synchronous immediateTransaction and is never unlinked for recovery.",
       "reference": "packages/nucleo/src/adapters/sqlite/immediate-transaction.ts",
       "ratchet": "new tables are append-only or upsert-with-history; upsert tables are flagged legacy",
       "condition": "PER-1"

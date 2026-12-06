@@ -5,7 +5,7 @@
 // `AHRENA_CONSOLE_GITHUB_SOURCE` > settings `github.source` > `console`.
 //
 // Console source: the active login is the setting `github.login`; its secret is read from the vault
-// once, on first need, and kept in memory. With no login, a vault holding exactly one account is
+// through the shared credential manager for OS vaults; each managed read rechecks the vault. With no login, a vault holding exactly one account is
 // adopted (one connection per machine, §3). After a credential is loaded, `/user` is called once to
 // learn the granted scopes, and the organizations are checked in the background, best effort: the
 // ones the token sees, and the ones known to restrict the app (#336). Every call to the GitHub API goes through the single call queue (0001).
@@ -22,7 +22,11 @@ import { GithubCallQueue } from '../call-queue.ts';
 import { ghCliToken } from '../github-source.ts';
 import { SemGithubError } from '../repos-source.ts';
 import type { GithubCredentialSource, InstallationSettings } from '../../settings/installation-settings.ts';
-import { GITHUB_SCOPES, GithubAuthError, GithubDeviceFlowClient, resolveGithubClientId, type DeviceFlowClient } from './device-flow.ts';
+import { GITHUB_SCOPES, GithubAuthError, GithubDeviceFlowClient, resolveGithubClientId, type DeviceFlowClient, type RefreshCapability, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_URL, GITHUB_REST_URL } from './device-flow.ts';
+import { CredentialManager, type CredentialResult } from './credential-manager.ts';
+import { OsCredentialRecordStore, type CredentialRecordStore } from './credential-record-store.ts';
+import { SharedCredentialCoordinator, type CredentialCoordinator } from './credential-coordinator.ts';
+import type { CredentialIdentity } from './credential-record.ts';
 import { findOnPath } from './run-command.ts';
 import { isValidAccount, type CredentialVault, type VaultKind } from './vault.ts';
 
@@ -124,6 +128,8 @@ export interface GithubConnectionOptions {
   /** `null`: this machine has nowhere safe to keep the credential (unavailable `no-vault`). */
   vault: CredentialVault | null;
   settings: InstallationSettings;
+  recordStore?: CredentialRecordStore;
+  coordinator?: CredentialCoordinator;
   /** The OAuth App's client id; `undefined` resolves it from `env` and the constant, `null` means none. */
   clientId?: string | null;
   /** The device-flow and REST client; built from `fetch`/`oauthUrl`/`apiUrl` when absent. */
@@ -165,6 +171,10 @@ interface Flow {
 
 export class GithubConnection {
   readonly clientId: string | null;
+  private readonly manager: CredentialManager | null;
+  private readonly recordStore: CredentialRecordStore | null;
+  private readonly apiBase: string;
+  private readonly oauthBase: string;
   private readonly vault: CredentialVault | null;
   private readonly settings: InstallationSettings;
   private readonly client: DeviceFlowClient;
@@ -211,7 +221,7 @@ export class GithubConnection {
     this.clientId = o.clientId === undefined ? resolveGithubClientId(this.env) : o.clientId || null;
     this.vault = o.vault;
     this.settings = o.settings;
-    this.client = o.client ?? new GithubDeviceFlowClient({ clientId: this.clientId ?? '', fetch: o.fetch, oauthUrl: o.oauthUrl, apiUrl: o.apiUrl });
+    this.client = o.client ?? new GithubDeviceFlowClient({ clientId: this.clientId ?? '', fetch: o.fetch, oauthUrl: o.oauthUrl, apiUrl: o.apiUrl, now: o.now });
     // Only the injected env decides: cli.ts passes process.env, tests pass their own.
     this.ghGuarded = !o.ghToken && Boolean(this.env.NODE_TEST_CONTEXT);
     this.ghToken = o.ghToken ?? (this.ghGuarded ? () => Promise.reject(new Error('gh is not run under node --test')) : () => ghCliToken());
@@ -231,14 +241,22 @@ export class GithubConnection {
     this.onChange = o.onChange ?? (() => undefined);
     this.onIdentityChange = o.onIdentityChange ?? (() => undefined);
     this.log = o.log ?? (() => undefined);
+    this.apiBase = (o.apiUrl ?? GITHUB_REST_URL).replace(/\/+$/, '');
+    this.oauthBase = (o.oauthUrl ?? GITHUB_OAUTH_URL).replace(/\/+$/, '');
+    this.recordStore = o.recordStore ?? (this.vault && this.vault.kind !== 'memory' ? new OsCredentialRecordStore({ kind: this.vault.kind }) : null);
+    this.manager = this.recordStore && this.vault ? new CredentialManager({
+      store: this.recordStore, legacy: this.vault, coordinator: o.coordinator ?? new SharedCredentialCoordinator(), client: this.client, now: this.now,
+      allowLegacyMigration: this.apiBase === GITHUB_REST_URL && this.oauthBase === GITHUB_OAUTH_URL && this.clientId === GITHUB_OAUTH_CLIENT_ID,
+    }) : null;
   }
 
   // ---- credential provider ----
 
-  /** The active source's credential, or `GithubNotConnectedError`. No network call, except `gh auth token` under the gh source. */
+  /** The active credential, renewed before expiry under the shared lock, or `GithubNotConnectedError`. */
   async token(): Promise<string> {
     if (this.staticUnavailable()) throw new GithubNotConnectedError();
     await this.ensureCredential();
+    if (this.manager && this.sourceInfo().source === 'console' && this.login) await this.refreshManaged();
     if (this.credential === null) throw new GithubNotConnectedError();
     return this.credential;
   }
@@ -268,6 +286,7 @@ export class GithubConnection {
     if (!this.staticUnavailable()) {
       await this.ensureCredential();
       if (this.profileLoad) await this.profileLoad;
+      if (this.manager && this.sourceInfo().source === 'console' && this.login) await this.refreshManaged();
     }
     this.expireIfDue();
     return this.snapshot();
@@ -322,7 +341,10 @@ export class GithubConnection {
     this.credentialLoad = Promise.resolve(); // known: nothing; no adoption again in this process
     if (login && this.vault) {
       try {
-        await this.vault.delete(login);
+        if (this.manager) {
+          const removed = await this.manager.disconnect(this.identity(login));
+          if (!removed.ok) this.lastError = 'vault-error';
+        } else await this.vault.delete(login);
       } catch {
         this.lastError = 'vault-error';
         this.log('github: the vault entry could not be deleted');
@@ -430,12 +452,23 @@ export class GithubConnection {
       if (!login) {
         // Adopt only on a first boot: a stored null is a disconnect (or a vanished entry).
         if (this.settings.has('github.login')) return;
-        const accounts = await vault.list();
+        const listed = await this.recordStore?.listIdentities?.();
+        if (listed && !listed.ok) throw new Error('vault-error');
+        const eligible = listed?.ok ? listed.identities.filter((id) => id.apiBase === this.apiBase && id.oauthBase === this.oauthBase && id.clientId === this.clientId).map((id) => id.account) : [];
+        const accounts = [...new Set([...eligible, ...await vault.list()])];
         if (stale()) return;
         if (accounts.length !== 1) return;
         login = accounts[0];
         this.settings.set('github.login', login);
         this.log(`github: adopted the vault entry of ${login}`);
+      }
+      if (this.manager) {
+        this.login = login;
+        const result = await this.manager.token(this.identity(login), () => !stale());
+        if (stale()) return;
+        this.applyManaged(result);
+        if (result.ok) this.profileLoad = this.track(this.loadProfile(generation, 'console'));
+        return;
       }
       const secret = await vault.get(login);
       if (stale()) return;
@@ -471,7 +504,7 @@ export class GithubConnection {
     } catch (err) {
       if (generation !== this.generation || this.credential !== token) return;
       if (err instanceof GithubAuthError && err.status === 401) {
-        this.dropRejectedCredential(source);
+        await this.handleRejection(token, source);
         return;
       }
       this.scopesChecked = false;
@@ -498,9 +531,10 @@ export class GithubConnection {
   watchRejections(base: typeof fetch): typeof fetch {
     return async (input, init) => {
       const res = await base(input, init);
+      if (res.status === 403) this.log(res.headers.has('x-github-sso') ? 'github: SAML authorization required (403)' : 'github: permission denied (403)');
       if (res.status === 401) {
         const bearer = /^(?:bearer|token) (.+)$/i.exec(new Headers(init?.headers).get('authorization') ?? '')?.[1];
-        if (bearer && bearer === this.credential) this.dropRejectedCredential(this.sourceInfo().source);
+        if (bearer && bearer === this.credential) await this.handleRejection(bearer, this.sourceInfo().source);
       }
       return res;
     };
@@ -611,11 +645,11 @@ export class GithubConnection {
         this.log(`github: the device flow failed (${result.code})`);
         return this.endFlow(flow, 'github-error');
       case 'token':
-        return this.complete(flow, result.token, result.scopes);
+        return this.complete(flow, result.token, result.scopes, result.refresh);
     }
   }
 
-  private async complete(flow: Flow, token: string, tokenScopes: string[]): Promise<void> {
+  private async complete(flow: Flow, token: string, tokenScopes: string[], refresh?: RefreshCapability): Promise<void> {
     let user;
     try {
       user = await this.queue.run(() => this.client.user(token));
@@ -626,20 +660,27 @@ export class GithubConnection {
     if (!isValidAccount(user.login)) return this.endFlow(flow, 'github-error');
     const actions = this.actions;
     try {
-      await this.vault!.set(user.login, token);
+      if (this.manager) {
+        const stored = await this.manager.authorize(this.identity(user.login), token, user.scopes.length ? user.scopes : tokenScopes, refresh, () => this.flow === flow && actions === this.actions);
+        if (!stored.ok) {
+          if (stored.reason === 'cancelled') return;
+          return this.endFlow(flow, 'vault-error');
+        }
+      } else await this.vault!.set(user.login, token);
     } catch {
       this.log('github: the vault could not store the credential');
       return this.endFlow(flow, 'vault-error');
     }
     if (this.flow !== flow || actions !== this.actions) {
       // An action ended this flow during the write: undo it, unless it is the active login's entry.
-      if (user.login !== this.login) {
+      if (!this.manager && user.login !== this.login) {
         await this.vault!.delete(user.login).catch(() => this.log('github: the vault entry could not be deleted'));
       }
       return;
     }
     const changed = this.login !== user.login || this.credential !== token;
     const previous = this.login;
+    const previousToken = this.credential;
     this.dropFlow();
     this.generation++;
     this.credentialLoad = Promise.resolve();
@@ -655,9 +696,46 @@ export class GithubConnection {
     this.log(`github: connected as ${user.login}`);
     // Reconnected as another login: the previous entry goes, so no live token outlives its use.
     if (previous && previous !== user.login) {
-      await this.vault!.delete(previous).catch(() => this.log('github: the previous vault entry could not be deleted'));
+      if (this.manager) {
+        if (previousToken) await this.manager.retire(this.identity(previous), previousToken);
+      } else await this.vault!.delete(previous).catch(() => this.log('github: the previous vault entry could not be deleted'));
     }
     if (changed) this.onIdentityChange();
+    this.onChange();
+  }
+
+  private identity(login: string): CredentialIdentity {
+    return { apiBase: this.apiBase, oauthBase: this.oauthBase, clientId: this.clientId ?? '', account: login.toLowerCase() };
+  }
+
+  private applyManaged(result: CredentialResult): void {
+    if (result.ok) {
+      this.credential = result.record.accessToken;
+      this.scopes = [...result.record.scopes];
+      this.lastError = null;
+      return;
+    }
+    this.credential = null;
+    this.lastError = result.reason === 'reauthorization_required' ? 'revoked' : result.reason === 'vault_error' || result.reason === 'credential_busy' ? 'vault-error' : result.reason === 'missing' || result.reason === 'cancelled' ? null : 'github-error';
+  }
+
+  private async refreshManaged(): Promise<void> {
+    const generation = this.generation;
+    const login = this.login;
+    if (!this.manager || !login) return;
+    const previous = this.credential;
+    const result = await this.manager.token(this.identity(login), () => generation === this.generation);
+    if (generation !== this.generation) return;
+    this.applyManaged(result);
+    if (previous !== this.credential) this.onChange();
+  }
+
+  private async handleRejection(token: string, source: GithubCredentialSource): Promise<void> {
+    const generation = this.generation;
+    if (!this.manager || source === 'gh' || !this.login) return this.dropRejectedCredential(source);
+    const result = await this.manager.reconcileRejection(this.identity(this.login), token, () => generation === this.generation);
+    if (generation !== this.generation || token !== this.credential) return;
+    this.applyManaged(result);
     this.onChange();
   }
 
