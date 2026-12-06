@@ -220,9 +220,11 @@ const code = { version: API_VERSION, commit, isOlderCommit };
 let startGuard: StartGuard | null = null;
 // Until the shutdown below is ready, a signal still exits through `exit`, whose handlers release the
 // start guard and the registry entry.
-const exitOnSignal = (signal: NodeJS.Signals) => process.exit(signal === 'SIGINT' ? 130 : 143);
-process.on('SIGINT', exitOnSignal);
-process.on('SIGTERM', exitOnSignal);
+let handleSignal: (signal: NodeJS.Signals) => void = (signal) => process.exit(signal === 'SIGINT' ? 130 : 143);
+/* #747: keep the OS listeners installed. Removing the last listener discards a signal queued
+ * during synchronous startup, even when a new listener is added before yielding to the event loop. */
+process.on('SIGINT', (signal) => handleSignal(signal));
+process.on('SIGTERM', (signal) => handleSignal(signal));
 
 function adopt(p: number, version: string, warning: string | null = null): never {
   if (warning) log(`atenção: ${warning}`);
@@ -1136,7 +1138,4 @@ async function shutdown() {
   if (demoFolder) rmSync(demoFolder, { recursive: true, force: true });
   process.exit(0);
 }
-process.off('SIGINT', exitOnSignal);
-process.off('SIGTERM', exitOnSignal);
-process.on('SIGINT', () => void shutdown());
-process.on('SIGTERM', () => void shutdown());
+handleSignal = () => void shutdown();
