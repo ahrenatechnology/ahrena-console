@@ -8,6 +8,8 @@ import { Profiles } from '../../profiles/profiles.ts';
 import type { HookProfiles } from './account.ts';
 import { ingestHook, type IngestResult } from './ingest.ts';
 import { InvalidHookError } from './normalize.ts';
+import { randomUUID } from 'node:crypto';
+import { retryHookStorage, retryHookProfiles, isSqliteContention } from './persistence.ts';
 
 export const DEFAULT_HOOK_HOST = '127.0.0.1';
 /** Mesma porta do núcleo (`AHRENA_CONSOLE_PORT`). */
@@ -31,6 +33,11 @@ export interface HookReceiverOptions {
   now?: () => Date;
   /** Profiles (#109) for the sessions' account; defaults to a new one over the port. */
   profiles?: HookProfiles;
+  /** Operational bounds; overrides allow deterministic boundary tests. */
+  persistenceTimeoutMs?: number;
+  bodyTimeoutMs?: number;
+  maxPending?: number;
+  maxPendingBytes?: number;
 }
 
 export interface HookReceiver {
@@ -53,21 +60,31 @@ export function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(text);
 }
 
-export function readBody(req: IncomingMessage): Promise<string> {
+export function readBody(req: IncomingMessage, timeoutMs = 5000): Promise<string> {
   return new Promise((resolve, reject) => {
     const declared = Number(req.headers['content-length']);
     if (declared > MAX_HOOK_BODY_BYTES) return reject(new HttpError(413, 'payload grande demais'));
     const chunks: Buffer[] = [];
     let size = 0;
-    req.on('data', (chunk: Buffer) => {
+    const finish = (error?: Error): void => {
+      clearTimeout(timer);
+      req.off('data', data);
+      req.off('end', end);
+      req.off('error', fail);
+      req.off('aborted', aborted);
+      if (error) { req.resume(); reject(error); }
+      else resolve(Buffer.concat(chunks).toString('utf8'));
+    };
+    const data = (chunk: Buffer): void => {
       size += chunk.length;
-      if (size > MAX_HOOK_BODY_BYTES) {
-        req.destroy();
-        reject(new HttpError(413, 'payload grande demais'));
-      } else chunks.push(chunk);
-    });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+      if (size > MAX_HOOK_BODY_BYTES) finish(new HttpError(413, 'payload grande demais'));
+      else chunks.push(chunk);
+    };
+    const end = (): void => finish();
+    const fail = (error: Error): void => finish(error);
+    const aborted = (): void => finish(new HttpError(400, 'requisição interrompida'));
+    const timer = setTimeout(() => finish(new HttpError(408, 'tempo de leitura esgotado')), timeoutMs);
+    req.on('data', data).once('end', end).once('error', fail).once('aborted', aborted);
   });
 }
 
@@ -86,11 +103,16 @@ export type HookRoute = (req: IncomingMessage, res: ServerResponse) => Promise<v
 export type HookRouteOptions = Omit<HookReceiverOptions, 'host' | 'port'>;
 
 export function createHookRoute(opts: HookRouteOptions): HookRoute {
+  for (const value of [opts.persistenceTimeoutMs, opts.bodyTimeoutMs, opts.maxPending, opts.maxPendingBytes]) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) throw new RangeError('hook limits must be positive finite integers');
+  }
   const log = opts.log ?? ((m: string) => console.error(`[ahrena-console hooks] ${m}`));
   const now = opts.now ?? (() => new Date());
   const profiles = opts.profiles ?? new Profiles({ storage: opts.storage });
   // Uma gravação por vez: os hooks de uma sessão chegam em rajada e a leitura-e-gravação da sessão
   // não pode intercalar.
+  let admitted = 0;
+  let reservedBytes = 0;
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(task: () => Promise<T>): Promise<T> => {
     const run = queue.then(task, task);
@@ -108,35 +130,52 @@ export function createHookRoute(opts: HookRouteOptions): HookRoute {
       return send(res, 415, { error: 'content-type precisa ser application/json' });
     }
 
-    let raw: unknown;
-    try {
-      raw = JSON.parse(await readBody(req));
-    } catch (err) {
-      if (err instanceof HttpError) return send(res, err.status, { error: err.message });
-      return send(res, 400, { error: 'JSON inválido' });
+    // Reserve a full body slot even for chunked/lying readers, before allocating their buffers.
+    if (admitted >= (opts.maxPending ?? 32) || reservedBytes + MAX_HOOK_BODY_BYTES > (opts.maxPendingBytes ?? 32 * MAX_HOOK_BODY_BYTES)) {
+      res.setHeader('retry-after', '1');
+      return send(res, 503, { error: 'fila de hooks cheia', reason: 'hook_queue_full' });
     }
-
+    admitted++;
+    reservedBytes += MAX_HOOK_BODY_BYTES;
     try {
-      const result = await serial(() =>
-        ingestHook(opts.storage, raw, {
-          receivedAt: now().toISOString(),
-          firedAt: header(req, 'x-ahrena-hook-at'),
-          deliveryId: header(req, 'x-ahrena-delivery-id'),
-          profiles,
-        }),
-      );
-      send(res, 202, { id: result.event.id, duplicate: !result.appended });
-      if (result.appended && opts.onEvent) {
-        try {
-          await opts.onEvent(result, raw);
-        } catch (err) {
-          log(`onEvent failed for ${result.event.type}: ${(err as Error).message}`);
+      let raw: unknown;
+      try {
+        raw = JSON.parse(await readBody(req, opts.bodyTimeoutMs));
+      } catch (err) {
+        if (err instanceof HttpError) return send(res, err.status, { error: err.message });
+        return send(res, 400, { error: 'JSON inválido' });
+      }
+
+      const receivedAt = now().toISOString();
+      const deliveryId = header(req, 'x-ahrena-delivery-id') ?? randomUUID();
+      try {
+        await serial(async () => {
+          const deadline = Date.now() + (opts.persistenceTimeoutMs ?? 30_000);
+          const result = await ingestHook(retryHookStorage(opts.storage, deadline), raw, {
+            receivedAt,
+            firedAt: header(req, 'x-ahrena-hook-at'),
+            deliveryId,
+            profiles: retryHookProfiles(profiles, deadline),
+          });
+          if (!res.destroyed) send(res, 202, { id: result.event.id, duplicate: !result.appended });
+          if (result.appended && opts.onEvent) {
+            try { await opts.onEvent(result, raw); }
+            catch { log(`operation=onEvent correlationId=${randomUUID()} reason=callback_failed`); }
+          }
+        });
+      } catch (err) {
+        if (err instanceof InvalidHookError) return send(res, 400, { error: err.message });
+        const busy = isSqliteContention(err);
+        const correlationId = randomUUID();
+        log(`operation=persist_hook correlationId=${correlationId} reason=${busy ? 'contention_exhausted' : 'storage_failed'}`);
+        if (!res.destroyed) {
+          if (busy) res.setHeader('retry-after', '1');
+          send(res, busy ? 503 : 500, { error: 'falha ao gravar', reason: busy ? 'hook_contention_exhausted' : 'hook_storage_failed', correlationId });
         }
       }
-    } catch (err) {
-      if (err instanceof InvalidHookError) return send(res, 400, { error: err.message });
-      log(`failed to write hook: ${(err as Error).message}`);
-      send(res, 500, { error: 'falha ao gravar' });
+    } finally {
+      admitted--;
+      reservedBytes -= MAX_HOOK_BODY_BYTES;
     }
   };
 }
@@ -159,7 +198,7 @@ export function startHookReceiver(opts: HookReceiverOptions): Promise<HookReceiv
 
   const server = createServer((req, res) => {
     handle(req, res).catch((err) => {
-      log(`unexpected error: ${(err as Error).message}`);
+      log('operation=receive_hook reason=unexpected_failure');
       if (!res.headersSent) send(res, 500, { error: 'erro interno' });
     });
   });

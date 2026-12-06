@@ -224,7 +224,7 @@
           "Hooks"
         ],
         "summary": "The hooks receiver",
-        "description": "The hooks receiver.",
+        "description": "Persists the hook before answering 202. Pending requests are volatile, bounded to 32 body slots (32 MiB raw payload), including body readers with a 5 second read deadline. SQLite contention is retried for 30 seconds after dequeue, per storage operation; an in-flight SQLite call may overrun this deadline by busy_timeout. Sender disconnect does not cancel ingestion after a complete body. Queue exhaustion or contention exhaustion returns 503 with Retry-After. Process exit can lose unpersisted requests; no durable acknowledgement or disk spool is used. External retries require x-ahrena-delivery-id (or tool_use_id for tool events) for deduplication. FIFO covers complete bodies and their callbacks; waiting time precedes the retry budget. A terminal failure after append may leave projections incomplete: the event remains persisted, but this is not an atomic multi-operation transaction. Retrying a previously appended delivery does not rebuild projections.",
         "requestBody": {
           "required": true,
           "content": {
@@ -236,8 +236,48 @@
           }
         },
         "responses": {
+          "202": {
+            "description": "Persisted event: id and duplicate.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "duplicate"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "duplicate": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid hook or JSON."
+          },
+          "408": {
+            "description": "Body read deadline exceeded."
+          },
+          "413": {
+            "description": "Body exceeds 1 MiB."
+          },
+          "415": {
+            "description": "Content type must be application/json."
+          },
+          "500": {
+            "description": "Terminal storage failure; generic error, reason and correlationId."
+          },
+          "503": {
+            "description": "Admission or persistence retry budget exhausted. Retry-After: 1."
+          },
           "200": {
-            "description": "The answer.",
+            "description": "Legacy placeholder retained for compatibility; the receiver returns 202.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4326,8 +4366,8 @@
         "tags": [
           "Tools"
         ],
-        "summary": "Verificar conexões: checks the MCP connections",
-        "description": "Verificar conexões: checks the MCP connections.",
+        "summary": "Verificar conex\u00f5es: checks the MCP connections",
+        "description": "Verificar conex\u00f5es: checks the MCP connections.",
         "requestBody": {
           "required": true,
           "content": {

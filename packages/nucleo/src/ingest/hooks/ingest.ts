@@ -26,7 +26,9 @@ export interface IngestResult extends NormalizedHook {
   sessionCreated: boolean;
 }
 
-export async function ingestHook(storage: StoragePort, raw: unknown, opts: IngestOptions): Promise<IngestResult> {
+export type HookStorage = Pick<StoragePort, 'getSession' | 'putSession' | 'appendEvent' | 'getPlan' | 'putPlan' | 'putPlanRecord' | 'listContextMeters' | 'putContextMeter' | 'getAccount' | 'putAccount' | 'listAccounts'>;
+
+export async function ingestHook(storage: HookStorage, raw: unknown, opts: IngestOptions): Promise<IngestResult> {
   const normalized = normalizeHook(raw, opts);
   const { event, hints } = normalized;
 
