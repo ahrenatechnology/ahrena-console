@@ -15,7 +15,8 @@
  * A dropped item lets the next one be considered in the same pull.
  *
  * Failure: when the session does not open (no folder, no launcher, the launcher threw; a run that could not
- * be recorded twice is the exception: the session is open, so the item just leaves the line), the item returns to the top with the reason and the queue stops (`markFailed`); it resumes
+ * be recorded twice is the exception: the session is open, so the item leaves the line and stays guarded
+ * in this puller's memory until an active run is observed, even if removing it fails), the item returns to the top with the reason and the queue stops (`markFailed`); it resumes
  * when the person removes the item or retries (`POST /api/work/queue/retry`, `clearStop`). A run the queue
  * started that expires (no session showed up in time) does the same (`runExpired`): the item that left
  * the line at pull time comes back to the top, failed.
@@ -69,6 +70,8 @@ const KEY = /^([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)#([1-9]\d{0,9})$/;
 export class WorkQueuePuller {
   private readonly o: WorkQueuePullerDeps;
   private inFlight: Promise<void> | null = null;
+  /** Unrecorded openings survive failed queue writes in this puller, not process restarts. */
+  private readonly unrecorded = new Set<string>();
 
   constructor(o: WorkQueuePullerDeps) {
     this.o = o;
@@ -99,6 +102,7 @@ export class WorkQueuePuller {
   private async drain(): Promise<void> {
     let before: number | null = null;
     try {
+      await this.reconcileUnrecorded();
       for (let i = 0; i < MAX_STEPS; i++) {
         const { step, running } = await this.step(before);
         if (step === 'idle' || step === 'failed') return;
@@ -128,7 +132,7 @@ export class WorkQueuePuller {
       this.log('the running count did not rise after an opening; pulling stops until the next trigger');
       return { step: 'idle', running };
     }
-    const head = (await queue.list())[0];
+    const head = (await queue.list()).find((entry) => !this.unrecorded.has(entry.key.toLowerCase()));
     if (!head) return { step: 'idle', running };
     return { step: await this.pullHead(head), running };
   }
@@ -137,6 +141,20 @@ export class WorkQueuePuller {
     this.log(`${safe(head.key)} left the line (${code})`);
     await this.o.queue.remove(head.key);
     return 'dropped';
+  }
+
+  private async reconcileUnrecorded(): Promise<void> {
+    for (const key of this.unrecorded) {
+      const run = await this.o.runs.get(key);
+      // An old expired run is not evidence that the new opening was recorded.
+      if (run && isExecutionRunActive(run, this.nowMs())) this.unrecorded.delete(key);
+      try {
+        await this.o.queue.remove(key);
+      } catch {
+        // Keep skipping the item even while the queue's database cannot be written.
+        this.log(`${safe(key)} opened but could not leave the line; it remains guarded`);
+      }
+    }
   }
 
   private async fail(head: QueueEntry, reason: string, code: string): Promise<Step> {
@@ -182,7 +200,10 @@ export class WorkQueuePuller {
       }
     } catch (err) {
       // the session is open: failing the item would let a retry open a second one, so it leaves the line
-      if (err instanceof RunNotRecordedError) return this.drop(head, 'opened-but-not-recorded');
+      if (err instanceof RunNotRecordedError) {
+        this.unrecorded.add(head.key.toLowerCase());
+        return this.drop(head, 'opened-but-not-recorded');
+      }
       return this.fail(head, OPEN_FAILED_REASON, err instanceof Error ? err.name : typeof err);
     }
     try {
