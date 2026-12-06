@@ -170,6 +170,7 @@ test('#719/AC-1 the default pinned digests are the two reviewed values', () => {
   })
 })
 
+// #774/AC-8
 test('#719/AC-1 a published .sha256 that agrees with the tarball but differs from the pinned digest exits non-zero and copies nothing', async () => {
   const s = scratch()
   try {
