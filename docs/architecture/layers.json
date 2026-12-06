@@ -88,7 +88,7 @@
       "github": {
         "layer": "application",
         "evidence": "work board, work plan, work queue and work issue services and models over the github sources (43 files; only 8 do direct IO: node:sqlite in 5, node:child_process in 2, node:fs in 1, fetch in 1, with overlaps)",
-        "mixed": "sqlite-cache.ts, work-board-history.ts, work-execution-runs.ts, work-plan-runs.ts and work-queue-store.ts are SQLite adapters; github-source.ts, connection/device-flow.ts, connection/credential-record-store.ts and connection/run-command.ts call GitHub, OS vaults or run commands: all edge"
+        "mixed": "sqlite-cache.ts, work-board-history.ts, work-execution-runs.ts, work-plan-runs.ts and work-queue-store.ts are SQLite adapters; github-source.ts, connection/device-flow.ts, connection/credential-record-store.ts and connection/run-command.ts call GitHub, OS vaults or run commands: all edge connection/credential-manager.ts orchestrates injected credential ports; connection/credential-coordinator.ts is the local SQLite/filesystem exclusion edge, while credential-record.ts validates the OS-vault record."
       },
       "history": {
         "layer": "application",
