@@ -71,3 +71,25 @@ O estudo das referências fica num repositório interno da Ahrena. Os documentos
 ## Licença
 
 [Apache-2.0](LICENSE). Copyright 2026 Ahrena.
+
+### Hook persistence under contention (#743)
+
+The receiver retries SQLite busy/locked operations with capped exponential jitter
+(100 ms initial ceiling, 1 s cap), for 30 seconds after dequeue. A synchronous
+SQLite call may exceed that budget by its `busy_timeout`. Persistence of complete
+bodies is FIFO; retries do not replay already successful ingestion operations.
+HTTP 202 means ingestion persisted successfully, not that callbacks completed.
+
+Admission reserves at most 32 slots and 32 MiB of raw body capacity, including
+incomplete readers (5 second read deadline) and callbacks still running. Each
+callback is invoked once after an appended event, in append order. Callback
+completion order is independent: a stalled callback occupies its slot but does
+not block persistence in other slots. Exhausted admission returns 503 with
+`Retry-After: 1`; callbacks are not abandoned by a timeout race.
+
+These reservations are volatile. Process exit can lose pending unpersisted hooks;
+there is no disk spool or durable acknowledgement before persistence. Terminal
+failures after append may leave projections incomplete. External resend deduplication
+requires a delivery ID, or the existing tool-use identity for tool events.
+The synthetic lock regression establishes retry behavior, not the historical cause
+of the reported lock; no real session database was inspected for #743.
