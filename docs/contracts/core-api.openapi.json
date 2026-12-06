@@ -6262,7 +6262,7 @@
             "required": false,
             "style": "form",
             "explode": false,
-            "description": "Activate only: comma-separated opaque registered folder ids from the plan. Omitted selects all; empty selects none and returns no-selection. Other actions refuse account-selection-unsupported. IDs never identify an organization or accept a filesystem path.",
+            "description": "Activate only: comma-separated opaque registered folder ids from the plan. Omitted selects all; empty selects none and is refused. Other actions refuse selection. Selection refusals use the existing rejected reason and specific pt-BR error text. IDs never identify an organization or accept a filesystem path.",
             "schema": {
               "type": "array",
               "maxItems": 64,
@@ -8935,10 +8935,7 @@
               "failed",
               "exit",
               "timeout",
-              "rejected",
-              "no-selection",
-              "invalid-selection",
-              "account-selection-unsupported"
+              "rejected"
             ]
           },
           "plan": {

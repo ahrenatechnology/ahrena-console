@@ -12,7 +12,7 @@ import { statusReading } from '../../src/memory/mocks/fake-reads.ts';
 import { harness, type Harness, type Setup } from '../../src/memory/mocks/actions-harness.ts';
 import { OWNER_TOKEN } from '../owner-http.ts';
 import { startDemoApi, type DemoApi } from './demo-api.ts';
-import { assertAnswersTheSpec } from './openapi-spec.ts';
+import { assertAnswersTheSpec, readSpec } from './openapi-spec.ts';
 import { call, remoteFixture, type Fixture } from './remote-credential-fixture.ts';
 
 let current: Harness = harness();
@@ -295,11 +295,24 @@ test('#742/AC-1 AC-2 explicit empty activation or individual deactivation never 
   const h = use();
   const initial = await get('/api/memory/plan?action=activate');
   const plan = initial.json!.plan as { accounts: { id: string }[]; planDigest: string };
-  for (const [id, accountIds, reason] of [['activate', [], 'no-selection'], ['deactivate', [plan.accounts[0]!.id], 'account-selection-unsupported']] as const) {
+  for (const [id, accountIds] of [['activate', []], ['deactivate', [plan.accounts[0]!.id]]] as const) {
     const refused = await confirm(id, { planDigest: plan.planDigest, accountIds });
     assert.equal(refused.status, 409);
-    assert.equal(refused.json!.reason, reason);
+    assert.equal(refused.json!.reason, 'rejected');
     assertAnswersTheSpec('POST', '/api/memory/actions/{memoryAction}', refused.status, refused.json);
   }
   nothingRan(h);
+});
+
+
+test('#742 the public refusal enum retains the pre-selection contract baseline', () => {
+  const properties = readSpec().components?.schemas?.MemoryActionRefusal?.properties;
+  assert.ok(typeof properties === 'object' && properties !== null && 'reason' in properties);
+  const reason = properties.reason;
+  assert.ok(typeof reason === 'object' && reason !== null && 'enum' in reason);
+  assert.deepEqual(reason.enum, [
+    'invalid-query', 'invalid-body', 'local-only', 'stale-plan', 'acknowledgment-required',
+    'no-binary', 'state-unknown', 'already-running', 'not-running', 'not-stopped', 'no-accounts',
+    'not-installed', 'unsupported-platform', 'unavailable', 'failed', 'exit', 'timeout', 'rejected',
+  ]);
 });

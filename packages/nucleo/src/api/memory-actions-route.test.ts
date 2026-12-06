@@ -276,3 +276,17 @@ test('#742/AC-4 rejects paths, duplicate ids, oversized lists and malformed sele
     assert.deepEqual(calls, []);
   }
 });
+
+
+test('#742 selection refusals retain the existing public rejected reason on plan and confirm', async () => {
+  for (const reason of ['no-selection', 'invalid-selection', 'account-selection-unsupported'] as const) {
+    planAnswer = { kind: 'not-offered', reason };
+    actAnswer = { kind: 'not-offered', reason };
+    for (const response of [await ask('/api/memory/plan?action=activate'), await post('activate', { planDigest: DIGEST })]) {
+      assert.equal(response.status, 409);
+      assert.equal(response.body.reason, 'rejected');
+      assert.equal(typeof response.body.error, 'string');
+      assert.ok((response.body.error as string).length > 10);
+    }
+  }
+});

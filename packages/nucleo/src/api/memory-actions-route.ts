@@ -14,7 +14,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { send } from '../ingest/hooks/receiver.ts';
-import { MEMORY_ACTIONS, type MemoryActionId, type MemoryActionPlan, type MemoryActions } from '../memory/actions.ts';
+import { MEMORY_ACTIONS, type MemoryActionId, type MemoryActionPlan, type MemoryActions, type MemoryNotOffered } from '../memory/actions.ts';
 import type { MemoryReadFailure } from '../memory/memory.ts';
 import type { ToolJob } from '../tools/executor.ts';
 import { ACKNOWLEDGMENT_FIELD, ACKNOWLEDGMENT_TEXT, consentText, keepsText, noticesOf, NOT_OFFERED_TEXT } from './memory-actions-text.ts';
@@ -96,6 +96,12 @@ function jobView(job: ToolJob): Record<string, unknown> {
   };
 }
 
+/** Keep the closed public refusal enum compatible; selection detail stays in our pt-BR text (#742). */
+function notOffered(res: ServerResponse, reason: MemoryNotOffered): void {
+  const publicReason = reason === 'no-selection' || reason === 'invalid-selection' || reason === 'account-selection-unsupported' ? 'rejected' : reason;
+  refuse(res, 409, publicReason, NOT_OFFERED_TEXT[reason]);
+}
+
 function unreadable(res: ServerResponse, reason: MemoryReadFailure): void {
   refuse(res, reason === 'unavailable' ? 503 : 502, reason, READ_ERROR);
 }
@@ -140,7 +146,7 @@ export function createMemoryActionsRoute({ actions }: MemoryActionsRouteOptions)
     const accountIds = rawIds === null ? undefined : rawIds === '' ? [] : rawIds.split(',');
     if (accountIds !== undefined && !validSelection(accountIds)) return refuse(res, 400, 'invalid-query', 'seleção de contas inválida');
     const result = await actions.plan(id, accountIds);
-    if (result.kind === 'not-offered') return refuse(res, 409, result.reason, NOT_OFFERED_TEXT[result.reason]);
+    if (result.kind === 'not-offered') return notOffered(res, result.reason);
     if (result.kind === 'unreadable') return unreadable(res, result.reason);
     send(res, 200, { plan: planView(result.plan) });
   }
@@ -163,7 +169,7 @@ export function createMemoryActionsRoute({ actions }: MemoryActionsRouteOptions)
     const result = await actions.act(id, planDigest, acknowledged === true, accountIds);
     switch (result.kind) {
       case 'not-offered':
-        return refuse(res, 409, result.reason, NOT_OFFERED_TEXT[result.reason]);
+        return notOffered(res, result.reason);
       case 'unreadable':
         return unreadable(res, result.reason);
       case 'stale':
