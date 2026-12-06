@@ -109,7 +109,7 @@ test('#781/AC-2 #781/AC-3 an old 401 cannot invalidate the successor and SAML ne
   const saml = connection.watchRejections(async () => new Response('', { status: 403, headers: { 'x-github-sso': 'required; url=https://private.invalid' } }));
   await saml('https://api.github.com/issues', { headers: { authorization: `bearer ${NEW_ACCESS}` } });
   assert.equal(refreshes, 1); assert.equal(await connection.token(), NEW_ACCESS);
-  assert.ok(logs.includes('github: SAML authorization required (403)'));
+  assert.ok(logs.includes('github: REST sso-required (403)'));
   assert.ok(!logs.join().includes('private.invalid'));
   await connection.idle();
 });
@@ -173,4 +173,42 @@ test('#781/AC-2 account replacement reports a failed retirement without deleting
   assert.ok(logs.includes('github: previous credential retirement failed (vault_error)'));
   const previous = await store.read(identity); assert.ok(previous.ok && previous.record?.accessToken === OLD_ACCESS);
   const successor = await store.read({ ...identity, account: 'second-fixture' }); assert.ok(successor.ok && successor.record?.accessToken === NEW_ACCESS);
+});
+
+test('#781/AC-3 REST throttling and SSO diagnostics preserve credentials, responses and single write execution', async (t) => {
+  const { root, store } = await fixture(t); let refreshes = 0; const logs: string[] = [];
+  const { connection } = fixtureConnection(root, { store, logs, onRefresh: async () => { refreshes++; } }); t.after(() => connection.close());
+  assert.equal(await connection.token(), NEW_ACCESS);
+  const cases: [Response, string][] = [
+    [Response.json({ message: 'private-primary' }, { status: 403, headers: { 'x-ratelimit-remaining': '0' } }), 'rate-limit-primary'],
+    [Response.json({ message: 'secondary rate limit private-secondary' }, { status: 403 }), 'rate-limit-secondary'],
+    [new Response('private-retry', { status: 403, headers: { 'retry-after': '60' } }), 'rate-limit'],
+    [new Response('private-429', { status: 429 }), 'rate-limit'],
+    [new Response('private-sso', { status: 403, headers: { 'x-github-sso': 'required; url=https://private.invalid' } }), 'sso-required'],
+    [new Response('private-partial', { status: 200, headers: { 'x-github-sso': 'partial-results; organizations=123456' } }), 'sso-partial-results'],
+    [new Response('private-forbidden', { status: 403 }), 'forbidden'],
+    [new Response('{private-invalid', { status: 403, headers: { 'content-type': 'application/json' } }), 'forbidden'],
+    [Response.json({ message: 'private-large'.repeat(1000) }, { status: 403 }), 'forbidden'],
+  ];
+  for (const [response, code] of cases) {
+    let writes = 0;
+    const watched = connection.watchRejections(async () => { writes++; return response; });
+    assert.equal(await watched('https://api.github.com/issues', { method: 'POST', headers: { authorization: `bearer ${NEW_ACCESS}` } }), response);
+    assert.equal(response.bodyUsed, false); assert.equal(writes, 1);
+    assert.equal(await connection.token(), NEW_ACCESS);
+    assert.ok(logs.includes(`github: REST ${code} (${response.status})`));
+    await response.text();
+  }
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  const slow = new Response(new ReadableStream<Uint8Array>({ start(value) { controller = value; } }), { status: 403, headers: { 'content-type': 'application/json' } });
+  let slowWrites = 0;
+  const slowWatch = connection.watchRejections(async () => { slowWrites++; return slow; });
+  assert.equal(await slowWatch('https://api.github.com/issues', { method: 'POST', headers: { authorization: `bearer ${NEW_ACCESS}` } }), slow);
+  assert.equal(slowWrites, 1); assert.equal(slow.bodyUsed, false);
+  controller.enqueue(new TextEncoder().encode('{"message":"private-slow"}')); controller.close();
+  assert.deepEqual(await slow.json(), { message: 'private-slow' });
+  assert.equal(await connection.token(), NEW_ACCESS);
+  assert.equal(refreshes, 1);
+  for (const value of [NEW_ACCESS, NEW_REFRESH, 'private-', 'private.invalid', '123456']) assert.ok(!logs.join().includes(value));
+  await connection.idle();
 });

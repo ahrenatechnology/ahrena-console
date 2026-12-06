@@ -182,3 +182,21 @@ test('#781/AC-2 retirement reports store and coordination failures', async () =>
   const manager = new CredentialManager({ ...s, coordinator: { withExclusive: async () => ({ ok: false, reason: 'credential_busy' }) } });
   assert.deepEqual(await manager.retire(identity, record.accessToken), { ok: false, reason: 'credential_busy' });
 });
+
+for (const status of [403, 429, 503, null]) {
+  test(`#781/AC-3 #781/AC-4 OAuth ${status ?? 'transport loss'} retains pending intent and never replays after restart`, async () => {
+    const { GithubDeviceFlowClient } = await import('./device-flow.ts');
+    let calls = 0;
+    const oauth = new GithubDeviceFlowClient({ clientId: identity.clientId, fetch: async () => {
+      calls++;
+      if (status === null) throw new Error('synthetic-private-transport');
+      return Response.json({ message: 'secondary rate limit synthetic-private' }, { status, headers: { 'retry-after': '60', 'x-github-sso': 'required; url=https://private.invalid' } });
+    } });
+    const s = setup(() => oauth.refreshToken(record.refresh!.token)); await s.store.replace(identity, record);
+    assert.deepEqual(await s.manager.token(identity), { ok: false, reason: 'reauthorization_required' });
+    const saved = await s.store.read(identity); assert.ok(saved.ok && saved.record?.lifecycle?.kind === 'rotation-pending');
+    const restarted = new CredentialManager({ ...s, now: () => now });
+    assert.deepEqual(await restarted.token(identity), { ok: false, reason: 'reauthorization_required' });
+    assert.equal(calls, 1);
+  });
+}

@@ -44,7 +44,7 @@ export interface RefreshCapability {
 /** #779 transient is not retry permission: a network failure may follow remote rotation; the manager must reconcile durable intent. */
 export type RefreshTokenResult =
   | { ok: true; token: string; scopes: string[]; refresh: RefreshCapability }
-  | { ok: false; reason: 'transient' | 'rejected' | 'forbidden' | 'invalid_response' | 'invalid_request'; code: string; status: number | null };
+  | { ok: false; reason: 'transient' | 'uncertain' | 'rejected' | 'forbidden' | 'invalid_response' | 'invalid_request'; code: string; status: number | null };
 
 export type PollResult =
   | { kind: 'token'; token: string; scopes: string[]; refresh?: RefreshCapability }
@@ -300,9 +300,9 @@ function expiry(now: number, seconds: unknown): number | null {
   return Number.isSafeInteger(at) && at <= 8_640_000_000_000_000 ? at : null;
 }
 
-/** #779 an HTTP permission failure is never inferred to mean token expiry or SAML. */
+/** #781 OAuth 403 is ambiguous: REST rate-limit/SSO signals do not establish refresh-token validity. */
 function refreshFailure(status: number, body: Record<string, unknown> | null): Extract<RefreshTokenResult, { ok: false }> | null {
-  if (status === 403) return { ok: false, reason: 'forbidden', code: 'http-403', status };
+  if (status === 403) return { ok: false, reason: 'uncertain', code: 'http-403', status };
   if (status === 429 || status >= 500) return { ok: false, reason: 'transient', code: `http-${status}`, status };
   if (status === 401) return { ok: false, reason: 'rejected', code: 'http-401', status };
   const error = body?.error;

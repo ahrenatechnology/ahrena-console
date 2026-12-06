@@ -53,7 +53,7 @@ test('#779/AC-3 refresh uses device grant without client secret or changed scope
   assert.equal(calls, 1);
 });
 
-test('#779/AC-3 classify terminal, transient and forbidden outcomes without upstream text', async () => {
+test('#779/AC-3 classify terminal, transient and uncertain outcomes without upstream text', async () => {
   for (const error of ['bad_refresh_token', 'invalid_grant', 'expired_token', 'access_denied']) {
     assert.deepEqual(await client({ error, error_description: REFRESH }).refreshToken(REFRESH), { ok: false, reason: 'rejected', code: error, status: 200 });
   }
@@ -63,7 +63,7 @@ test('#779/AC-3 classify terminal, transient and forbidden outcomes without upst
   assert.deepEqual(await client({}, 401).refreshToken(REFRESH), { ok: false, reason: 'rejected', code: 'http-401', status: 401 });
   assert.deepEqual(await client({}, 400).refreshToken(REFRESH), { ok: false, reason: 'invalid_request', code: 'http-400', status: 400 });
   assert.deepEqual(await client({ error: 'incorrect_client_credentials' }).refreshToken(REFRESH), { ok: false, reason: 'invalid_request', code: 'incorrect_client_credentials', status: 200 });
-  assert.deepEqual(await client({ error: 'bad_refresh_token' }, 403).refreshToken(REFRESH), { ok: false, reason: 'forbidden', code: 'http-403', status: 403 });
+  assert.deepEqual(await client({ error: 'bad_refresh_token' }, 403).refreshToken(REFRESH), { ok: false, reason: 'uncertain', code: 'http-403', status: 403 });
   assert.deepEqual(await client({ error: REFRESH }).refreshToken(REFRESH), { ok: false, reason: 'invalid_response', code: 'invalid-response', status: 200 });
   assert.deepEqual(await client({ access_token: ACCESS }).refreshToken(REFRESH), { ok: false, reason: 'invalid_response', code: 'invalid-response', status: 200 });
   const c = new GithubDeviceFlowClient({ clientId: 'synthetic-client', fetch: async () => { throw new Error(REFRESH); } });
@@ -83,4 +83,12 @@ test('#781/AC-6 device authorization requests offline_access without making it a
   } });
   await c.requestCode();
   assert.equal(new URLSearchParams(body).get('scope'), 'repo read:org project offline_access');
+});
+
+test('#781/AC-3 plain OAuth 403 is uncertain, independently of REST rate-limit or SSO headers', async () => {
+  const variants: Record<string, string>[] = [{}, { 'x-ratelimit-remaining': '0' }, { 'retry-after': '60' }, { 'x-github-sso': 'required; url=https://private.invalid' }];
+  for (const headers of variants) {
+    const c = new GithubDeviceFlowClient({ clientId: 'synthetic', fetch: async () => Response.json({ message: 'secondary rate limit private-sentinel' }, { status: 403, headers }) });
+    assert.deepEqual(await c.refreshToken(REFRESH), { ok: false, reason: 'uncertain', code: 'http-403', status: 403 });
+  }
 });

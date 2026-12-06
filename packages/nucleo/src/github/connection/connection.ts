@@ -23,6 +23,7 @@ import { ghCliToken } from '../github-source.ts';
 import { SemGithubError } from '../repos-source.ts';
 import type { GithubCredentialSource, InstallationSettings } from '../../settings/installation-settings.ts';
 import { GITHUB_SCOPES, GithubAuthError, GithubDeviceFlowClient, resolveGithubClientId, type DeviceFlowClient, type RefreshCapability, GITHUB_OAUTH_CLIENT_ID, GITHUB_OAUTH_URL, GITHUB_REST_URL } from './device-flow.ts';
+import { githubResponseDiagnostic } from './response-diagnostic.ts';
 import { CredentialManager, type CredentialResult } from './credential-manager.ts';
 import { OsCredentialRecordStore, type CredentialRecordStore } from './credential-record-store.ts';
 import { SharedCredentialCoordinator, type CredentialCoordinator } from './credential-coordinator.ts';
@@ -531,7 +532,8 @@ export class GithubConnection {
   watchRejections(base: typeof fetch): typeof fetch {
     return async (input, init) => {
       const res = await base(input, init);
-      if (res.status === 403) this.log(res.headers.has('x-github-sso') ? 'github: SAML authorization required (403)' : 'github: permission denied (403)');
+      const diagnostic = await githubResponseDiagnostic(res);
+      if (diagnostic) this.log(`github: REST ${diagnostic} (${res.status})`);
       if (res.status === 401) {
         const bearer = /^(?:bearer|token) (.+)$/i.exec(new Headers(init?.headers).get('authorization') ?? '')?.[1];
         if (bearer && bearer === this.credential) await this.handleRejection(bearer, this.sourceInfo().source);
