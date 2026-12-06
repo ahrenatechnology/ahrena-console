@@ -49,3 +49,10 @@ test('#781/AC-3 malformed JSON and malformed SSO directives stay nonspecific', a
   const limited = Response.json({ message: 'secondary rate limit' }, { status: 403, headers: { 'content-length': '9000' } });
   assert.equal(await githubResponseDiagnostic(limited), 'forbidden');
 });
+
+for (const directive of ['required' + ' '.repeat(24) + 'not-required', 'partial-results' + ' '.repeat(17) + 'invalid']) {
+  test(`#781/AC-3 malformed SSO directive ${directive.trim().split(' ')[0]} is never truncated into validity`, async () => {
+    const response = new Response('', { status: 403, headers: { 'x-github-sso': directive } });
+    assert.equal(await githubResponseDiagnostic(response), 'forbidden');
+  });
+}

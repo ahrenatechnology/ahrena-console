@@ -6,7 +6,8 @@ const DIAGNOSTIC_DEADLINE_MS = 100;
 export async function githubResponseDiagnostic(response: Response): Promise<GithubResponseDiagnostic | null> {
   const throttledStatus = response.status === 403 || response.status === 429;
   if (throttledStatus && response.headers.get('x-ratelimit-remaining')?.trim() === '0') return 'rate-limit-primary';
-  const sso = response.headers.get('x-github-sso')?.slice(0, 32).split(';', 1)[0]?.trim().toLowerCase();
+  const directive = response.headers.get('x-github-sso')?.split(';', 1)[0];
+  const sso = directive && directive.length <= 32 ? directive.trim().toLowerCase() : undefined;
   if (response.status === 403 && sso === 'required') return 'sso-required';
   if (sso === 'partial-results' && (response.ok || response.status === 403)) return 'sso-partial-results';
   if (!throttledStatus) return null;
