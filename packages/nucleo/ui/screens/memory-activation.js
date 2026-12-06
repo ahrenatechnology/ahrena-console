@@ -113,7 +113,7 @@ export function memoryActivation(ctx) {
       d.phase === 'loading' ? el('p', { role: 'status' }, 'Lendo as contas e o plano de ativação…') : null,
       d.phase === 'empty-selection' ? el('p', { role: 'status' }, 'Selecione pelo menos uma conta para continuar.') : null,
       d.error ? el('div', { class: 'ma-notice', role: 'alert' }, el('p', {}, d.error), button(d.phase === 'no-accounts' ? 'Atualizar lista' : 'Tentar de novo', () => loadPlan(d), { 'data-memory-retry': '' }), d.accounts.length ? button('Recarregar contas', () => { d.ids = undefined; loadPlan(d); }) : null) : null,
-      valid ? el('section', { class: 'ma-consent', 'data-memory-consent': '', 'aria-label': 'Consentimento para captura e compartilhamento' }, el('h3', {}, 'Uma memória compartilhada'), ...d.plan.consent.slice(0, 3).map(line => el('p', {}, line))) : null,
+      valid ? el('section', { class: 'ma-consent', 'data-memory-consent': '', 'aria-label': 'Consentimento da memória' }, el('h3', {}, 'Uma memória compartilhada'), ...d.plan.consent.slice(0, 3).map(line => el('p', {}, line))) : null,
       valid ? el('details', { class: 'ma-plan' }, el('summary', {}, 'Ver plano de ativação e política de captura'), ...d.plan.consent.slice(3).map(line => el('p', {}, line)), el('ol', {}, ...d.plan.steps.map(argv => el('li', {}, el('code', {}, argv.join(' ')))))) : null,
       el('p', { class: 'ma-unavailable' }, 'Desmarcar uma conta não remove uma ligação anterior. ', INDIVIDUAL_UNAVAILABLE),
       el('div', { class: 'ma-actions' }, button(d.phase === 'sending' ? 'Fechar' : 'Cancelar', close, { 'data-memory-close': '' }), button(d.phase === 'sending' ? 'Enviando…' : 'Confirmar', confirm, { class: 'btn filled', disabled: !valid, 'data-memory-confirm': '' })),
@@ -174,10 +174,10 @@ export function memoryActivation(ctx) {
       if (next) {
         d.plan = next; d.accounts = next.accounts; d.ids = next.accounts.filter(a => a.selected).map(a => a.id);
         d.phase = d.ids.length ? 'ready' : 'empty-selection';
-        d.notice = 'O plano mudou. Confira as contas, o consentimento e os passos antes de confirmar novamente.';
+        d.notice = 'O plano mudou. Confira as contas, o consentimento e os passos antes de confirmar de novo.';
       } else {
         d.plan = null; d.phase = 'error';
-        d.error = error?.status ? (error.body?.error ?? 'A ativação foi recusada. Revise o plano antes de tentar novamente.') : 'Não foi possível confirmar o resultado do envio. A ativação pode estar em andamento; atualize o estado antes de tentar novamente.';
+        d.error = error?.status ? (error.body?.error ?? 'A ativação foi recusada. Revise o plano antes de tentar de novo.') : 'Não foi possível confirmar o resultado do envio. A ativação pode estar em andamento; atualize o estado antes de tentar de novo.';
       }
       paintDialog();
     }
@@ -194,7 +194,7 @@ export function memoryActivation(ctx) {
       const found = [jobs?.current, ...(jobs?.queue ?? []), ...(jobs?.recent ?? [])].find(j => j?.id === currentId && j.toolId === 'ai-memory' && j.actionId === 'activate');
       if (!found) { submissionUnknown = true; jobNotice = 'O resultado da ativação não está mais na fila visível. Atualize o estado da memória.'; job = null; }
       else if (found.state === 'succeeded') { jobNotice = 'Ativação concluída. O estado das ligações de cada conta ainda não está disponível.'; job = null; refresh(); }
-      else if (found.state === 'failed' || found.state === 'canceled' || found.state === 'timed-out') { jobNotice = 'Falhou, excedeu o tempo limite ou foi cancelada a ativação. Passos já concluídos não foram desfeitos; revise o estado antes de tentar novamente.'; job = null; refresh(); }
+      else if (found.state === 'failed' || found.state === 'canceled' || found.state === 'timed-out') { jobNotice = 'Falhou, excedeu o tempo limite ou foi cancelada a ativação. Passos já concluídos não foram desfeitos; revise o estado antes de tentar de novo.'; job = null; refresh(); }
       else { jobNotice = found.state === 'queued' ? 'Ativação na fila.' : 'Ativação em andamento…'; }
     } catch {
       if (!alive() || job?.id !== currentId) return;
