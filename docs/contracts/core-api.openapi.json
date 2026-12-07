@@ -4326,8 +4326,8 @@
         "tags": [
           "Tools"
         ],
-        "summary": "Verificar conexões: checks the MCP connections",
-        "description": "Verificar conexões: checks the MCP connections.",
+        "summary": "Verificar conex\u00f5es: checks the MCP connections",
+        "description": "Verificar conex\u00f5es: checks the MCP connections.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6492,6 +6492,93 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MemoryActionRefusal"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/memory/sessions/{sessionId}/receipts": {
+      "get": {
+        "operationId": "getMemorySessionReceipts",
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Read durable context acceptance receipts for a registered local session",
+        "description": "Read only, local owner route. No query scope is accepted. The core resolves its registered native session identity and AI Memory resolves that session registered scope; later pages pin that scope. Unknown or foreign sessions fail closed. Context accepted does not mean work completed or native conversation migrated.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/sessionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Verified metadata, unsupported source, or a failed read. An empty complete receipt list only describes the available durable receipt ledger, not legacy acceptances.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryAcceptanceReading"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The query is not valid (`invalid-project`, `invalid-session-id`, `invalid-query`) or names a `machine` (`local-only`): the memory is read from this machine only.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryRefusal"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The core runs without the memory module (`--demo`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "A method other than GET.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`status` does not confirm the bind 127.0.0.1: `reason` is `bind-not-loopback` and `alert` is the warning.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryRefusal"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The read failed: `reason` is `failed`, `exit`, `timeout` or `rejected`, with no detail of the process.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryRefusal"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server is not running (`not-running`) or the core has no embedded binary (`unavailable`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryRefusal"
                 }
               }
             }
@@ -8942,6 +9029,101 @@
             "$ref": "#/components/schemas/MemoryActionPlan"
           }
         }
+      },
+      "MemoryAcceptanceReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "receipt_id",
+          "handoff_id",
+          "accepted_by_session",
+          "accepted_by",
+          "accepted_at",
+          "from_session_id",
+          "state",
+          "evidence"
+        ],
+        "properties": {
+          "receipt_id": {
+            "type": "string"
+          },
+          "handoff_id": {
+            "type": "string"
+          },
+          "accepted_by_session": {
+            "type": "string"
+          },
+          "accepted_by": {
+            "type": "string"
+          },
+          "accepted_at": {
+            "type": "string"
+          },
+          "from_session_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "accepted"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "enum": [
+              "ai-memory"
+            ]
+          }
+        }
+      },
+      "MemoryAcceptanceReading": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status",
+              "receipts",
+              "complete"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "available"
+                ]
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "receipts": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/MemoryAcceptanceReceipt"
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "unsupported",
+                  "failed"
+                ]
+              }
+            }
+          }
+        ]
       }
     }
   }

@@ -6,6 +6,7 @@
  * deactivate, delete) are memory/actions.ts's, on the Tools queue, and serve is nobody's (#740, #719).
  */
 
+import { readAcceptanceReceipts, type MemoryAcceptanceReading, type MemoryAcceptanceReceipt } from './acceptance-receipts.ts';
 import { embeddedAiMemoryPath, type RegisteredAccountFolder } from '../tools/embedded-ai-memory.ts';
 import { createMemoryBridge, type MemoryBridgeResult } from './bridge.ts';
 import { matchSession, readBridgeHandoffs, type MemoryBridgeHandoffsReading, type MemorySessionHandoff, type MemorySessionHandoffLocal, type MemorySessionHandoffs } from './bridge-readers.ts';
@@ -64,6 +65,7 @@ const READ_OBSERVATIONS = 'memory_read_session_observations';
 /** The memory module the core uses (#727). */
 export interface MemoryModule {
   readonly available: boolean;
+  sessionAcceptanceReceipts(sessionId: string): Promise<MemoryAcceptanceReading>;
   version(): Promise<MemoryRead<MemoryVersion>>;
   /** The setup plan without any path (#734/D2). */
   setupPlan(): Promise<MemoryRead<MemorySetupPlan>>;
@@ -145,6 +147,28 @@ export function createMemoryModule(options: MemoryModuleOptions): MemoryModule {
     return reading(HANDOFF_LIST, () => readBridgeHandoffs(result.text));
   }
 
+  /** Registered-session lookup owns scope; subsequent pages pin it. Bounds keep a local request finite, never pretend complete. */
+  async function readAcceptanceHistory(sessionId: string): Promise<MemoryAcceptanceReading> {
+    if (!SESSION_FORMAT.test(sessionId)) return { status: 'failed' };
+    let scope: { workspace: string; project: string } | undefined;
+    let after: string | undefined;
+    const receipts: MemoryAcceptanceReceipt[] = [];
+    for (let page = 0; page < 10; page++) {
+      const result = await bridge.call('memory_handoff_receipts', { session_id: sessionId, limit: 200, ...scope, ...(after === undefined ? {} : { after }) }, { expectedErrorMessage: 'tool not found' });
+      if (result.kind === 'rpc-error' && (result.code === -32601 || (result.code === -32602 && result.expected)) && page === 0) return { status: 'unsupported' };
+      if (result.kind !== 'ok') return { status: 'failed' };
+      const read = reading('memory_handoff_receipts', () => readAcceptanceReceipts(result.text, { sessionId, ...scope }));
+      if (!read.ok) return { status: 'failed' };
+      const value = read.value;
+      if (after !== undefined && value.receipts.some((receipt) => BigInt(receipt.receipt_id) <= BigInt(after!))) return { status: 'failed' };
+      receipts.push(...value.receipts);
+      if (value.complete) return { status: 'available', receipts, complete: true };
+      scope = { workspace: value.workspace, project: value.project };
+      after = value.next_cursor!;
+    }
+    return { status: 'available', receipts, complete: false };
+  }
+
   /** One run of `status`: the state, and for a running server the value and the local part (#727/AC-3, #735). */
   async function readState(): Promise<MemoryStatusWithLocalState> {
     const result = await runner.run('status');
@@ -157,6 +181,7 @@ export function createMemoryModule(options: MemoryModuleOptions): MemoryModule {
 
   return {
     available: runner.available,
+    sessionAcceptanceReceipts: readAcceptanceHistory,
     close: async () => {
       await Promise.all([runner.close(), bridge.close()]);
     },

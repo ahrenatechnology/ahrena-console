@@ -565,3 +565,69 @@ describe('#740/AC-1 the setup plan of a registered account folder', () => {
     assert.deepEqual(await malformed, { ok: false, reason: 'rejected' });
   });
 });
+
+
+describe('#737 durable acceptance receipt reads', () => {
+  const receipt = (id: string) => ({ receipt_id: id, handoff_id: 'aaaaaaaa-bbbb-4ccc-8ddd-111111111111', from_session_id: OTHER_SESSION_ID,
+    accepted_by_session: FAKE_SESSION_ID, accepted_by: 'codex', accepted_at: '2026-12-06T12:00:00Z', state: 'accepted' });
+  const page = (id: string, complete = true) => ({ schema_version: 1, source: 'ai-memory/handoff-acceptance-receipts/v1', workspace: 'default', project: 'app',
+    session_id: FAKE_SESSION_ID, receipts: [receipt(id)], complete, next_cursor: complete ? null : id });
+  test('#737/AC-2 native session lookup resolves registered scope and pins later pages', async () => {
+    const { memory, calls } = moduleWith();
+    const pending = memory.sessionAcceptanceReceipts(FAKE_SESSION_ID);
+    await turn();
+    await playBridge(calls[0]!.child, { result: toolResult(page('1', false)) });
+    await turn();
+    await playBridge(calls[1]!.child, { result: toolResult(page('2')) });
+    const result = await pending;
+    assert.equal(result.status, 'available');
+    if (result.status === 'available') { assert.equal(result.complete, true); assert.deepEqual(result.receipts.map((r) => r.receipt_id), ['1', '2']); }
+    assert.deepEqual(calls[0]!.child.sent()[2].params.arguments, { session_id: FAKE_SESSION_ID, limit: 200 });
+    assert.deepEqual(calls[1]!.child.sent()[2].params.arguments, { session_id: FAKE_SESSION_ID, limit: 200, workspace: 'default', project: 'app', after: '1' });
+  });
+  test('#737/AC-2 a legacy missing tool is unsupported, not an empty accepted list', async () => {
+    const { memory, calls } = moduleWith();
+    const pending = memory.sessionAcceptanceReceipts(FAKE_SESSION_ID);
+    await turn();
+    await playBridge(calls[0]!.child, { error: { code: -32602, message: 'tool not found' } });
+    assert.deepEqual(await pending, { status: 'unsupported' });
+  });
+  test('#737/AC-3 a changed scope or repeated cursor on the next page discards all receipts', async () => {
+    for (const second of [{ ...page('2'), project: 'other' }, page('1', false)]) {
+      const { memory, calls } = moduleWith();
+      const pending = memory.sessionAcceptanceReceipts(FAKE_SESSION_ID);
+      await turn();
+      await playBridge(calls[0]!.child, { result: toolResult(page('1', false)) });
+      await turn();
+      await playBridge(calls[1]!.child, { result: toolResult(second) });
+      assert.deepEqual(await pending, { status: 'failed' });
+    }
+  });
+  test('#737/AC-2 the read budget returns explicit partial history instead of claiming exhaustion', async () => {
+    const { memory, calls } = moduleWith();
+    const pending = memory.sessionAcceptanceReceipts(FAKE_SESSION_ID);
+    for (let index = 0; index < 10; index++) {
+      await turn();
+      await playBridge(calls[index]!.child, { result: toolResult(page(String(index + 1), false)) });
+    }
+    const result = await pending;
+    assert.equal(result.status, 'available');
+    if (result.status === 'available') { assert.equal(result.complete, false); assert.equal(result.receipts.length, 10); }
+    assert.equal(calls.length, 10);
+  });
+  test('#737/AC-3 failed later pages discard earlier metadata and never expose raw error or body', async () => {
+    const { memory, calls, lines } = moduleWith();
+    const pending = memory.sessionAcceptanceReceipts(FAKE_SESSION_ID);
+    await turn();
+    await playBridge(calls[0]!.child, { result: toolResult(page('1', false)) });
+    await turn();
+    await playBridge(calls[1]!.child, { error: { code: -32603, message: `private ${PLANTED_TOKEN}` } });
+    assert.deepEqual(await pending, { status: 'failed' });
+    assert.equal(JSON.stringify(lines).includes(PLANTED_TOKEN), false);
+  });
+  test('#737/AC-3 invalid session input never spawns the bridge', async () => {
+    const { memory, calls } = moduleWith();
+    assert.deepEqual(await memory.sessionAcceptanceReceipts('../bad'), { status: 'failed' });
+    assert.equal(calls.length, 0);
+  });
+});

@@ -17,6 +17,7 @@ const memory: FakeReads = {
   recent: (project) => current.recent(project),
   bridgeHandoffsWithLocal: (project) => current.bridgeHandoffsWithLocal(project),
   sessionHandoffsWithLocal: (project, id) => current.sessionHandoffsWithLocal(project, id),
+  sessionAcceptanceReceipts: (id) => current.sessionAcceptanceReceipts(id),
   sessionCaptured: (project, id) => current.sessionCaptured(project, id),
 };
 const route = createMemoryRoute({ memory });
@@ -40,8 +41,9 @@ const PATHS = {
   handoffs: '/api/memory/handoffs?project=app',
   pages: '/api/memory/pages?project=app',
   session: `/api/memory/sessions/${FAKE_SESSION_ID}?project=app`,
+  receipts: `/api/memory/sessions/${FAKE_SESSION_ID}/receipts`,
 } as const;
-const TEMPLATES = { state: '/api/memory', handoffs: '/api/memory/handoffs', pages: '/api/memory/pages', session: '/api/memory/sessions/{sessionId}' } as const;
+const TEMPLATES = { state: '/api/memory', handoffs: '/api/memory/handoffs', pages: '/api/memory/pages', session: '/api/memory/sessions/{sessionId}', receipts: '/api/memory/sessions/{sessionId}/receipts' } as const;
 
 describe('#735 the contract declares the memory read routes', () => {
   test('#735/AC-1 #735/AC-2 Given the spec, Then it declares the four read operations and, besides them, only the actions of #740 under /api/memory', () => {

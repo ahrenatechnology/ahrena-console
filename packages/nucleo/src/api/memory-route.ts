@@ -13,6 +13,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { send } from '../ingest/hooks/receiver.ts';
+import type { StoragePort } from '../storage-port.ts';
 import type { MemoryModule } from '../memory/memory.ts';
 import { SESSION_FORMAT } from '../memory/memory.ts';
 import { PROJECT_FORMAT } from '../memory/runner.ts';
@@ -24,10 +25,11 @@ export const MEMORY_PAGES_ROUTE = '/api/memory/pages';
 const MEMORY_SESSION_ROUTE = /^\/api\/memory\/sessions\/([^/]+)$/;
 
 /** What the routes read from the memory module (#735). */
-export type MemoryReads = Pick<MemoryModule, 'status' | 'statusWithLocal' | 'recent' | 'bridgeHandoffsWithLocal' | 'sessionHandoffsWithLocal' | 'sessionCaptured'>;
+export type MemoryReads = Pick<MemoryModule, 'status' | 'statusWithLocal' | 'recent' | 'bridgeHandoffsWithLocal' | 'sessionHandoffsWithLocal' | 'sessionCaptured' | 'sessionAcceptanceReceipts'>;
 
 export interface MemoryRouteOptions {
   memory: MemoryReads;
+  storage?: Pick<StoragePort, 'getSession'>;
 }
 
 export type MemoryRoute = (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
@@ -88,7 +90,7 @@ function readFailed(res: ServerResponse, reason: string): void {
   refuse(res, reason === 'unavailable' ? 503 : 502, reason, READ_ERROR);
 }
 
-export function createMemoryRoute({ memory }: MemoryRouteOptions): MemoryRoute {
+export function createMemoryRoute({ memory, storage }: MemoryRouteOptions): MemoryRoute {
   /** The bridge is called only after `status` confirms the bind 127.0.0.1; otherwise the route refuses and the bridge stays untouched (#735/D1, #719/AC-6). */
   async function bridgeAllowed(res: ServerResponse): Promise<boolean> {
     const read = await memory.status();
@@ -142,6 +144,25 @@ export function createMemoryRoute({ memory }: MemoryRouteOptions): MemoryRoute {
       const project = projectOf(res, url);
       if (project === null) return;
       return path === MEMORY_HANDOFFS_ROUTE ? handoffs(res, project) : pages(res, project);
+    }
+    const receiptsMatch = /^\/api\/memory\/sessions\/([^/]+)\/receipts$/.exec(path);
+    if (receiptsMatch) {
+      if (queryRefusal(res, url, [])) return;
+      const id = decoded(receiptsMatch[1]!);
+      if (id === null || !SESSION_FORMAT.test(id)) return refuse(res, 400, 'invalid-session-id', 'id de sessão inválido');
+      if (!storage) return send(res, 200, { status: 'failed' });
+      const registered = await storage.getSession(id);
+      if (!registered || (registered.identity?.machineId != null && registered.identity.machineId !== 'local') || registered.identity?.environmentId != null) return send(res, 200, { status: 'failed' });
+      const nativeId = registered.identity?.providerSessionId ?? registered.id;
+      if (!SESSION_FORMAT.test(nativeId) || (!registered.identity && registered.id.startsWith('session:'))) return send(res, 200, { status: 'failed' });
+      if (!(await bridgeAllowed(res))) return;
+      const reading = await memory.sessionAcceptanceReceipts(nativeId);
+      if (reading.status !== 'available') return send(res, 200, { status: reading.status });
+      return send(res, 200, { status: 'available', complete: reading.complete, receipts: reading.receipts.map((receipt) => ({
+        receipt_id: receipt.receipt_id, handoff_id: receipt.handoff_id, from_session_id: receipt.from_session_id,
+        accepted_by_session: receipt.accepted_by_session, accepted_by: receipt.accepted_by, accepted_at: receipt.accepted_at,
+        state: receipt.state, evidence: 'ai-memory',
+      })) });
     }
     const sessionMatch = MEMORY_SESSION_ROUTE.exec(path);
     if (sessionMatch) {
