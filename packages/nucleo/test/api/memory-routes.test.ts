@@ -46,9 +46,9 @@ const PATHS = {
 const TEMPLATES = { state: '/api/memory', handoffs: '/api/memory/handoffs', pages: '/api/memory/pages', session: '/api/memory/sessions/{sessionId}', receipts: '/api/memory/sessions/{sessionId}/receipts' } as const;
 
 describe('#735 the contract declares the memory read routes', () => {
-  test('#735/AC-1 #735/AC-2 Given the spec, Then it declares the four read operations and, besides them, only the actions of #740 under /api/memory', () => {
+  test('#735/AC-1 #735/AC-2 #742 Given the spec, Then it declares the read operations, registry and actions under /api/memory', () => {
     const operations = declaredOperations(readSpec()).filter((o) => o.path.startsWith('/api/memory'));
-    const actions = ['GET /api/memory/plan', 'POST /api/memory/actions/{memoryAction}'];
+    const actions = ['GET /api/memory/accounts', 'GET /api/memory/plan', 'POST /api/memory/actions/{memoryAction}'];
     assert.deepEqual(operations.map((o) => routeKey(o.method, o.path)).sort(), [...Object.values(TEMPLATES).map((t) => `GET ${t}`), ...actions].sort());
   });
 
@@ -115,7 +115,7 @@ describe('#735/AC-3 the routes are local: the gate, the remote credential and th
   });
 
   test('#735/AC-3 the closed list of the remote credential holds none of the memory routes', () => {
-    for (const target of ['/api/memory', '/api/memory/handoffs?project=app', '/api/memory/pages?project=app', `/api/memory/sessions/${FAKE_SESSION_ID}?project=app`, '/api/memory/sessions/x']) {
+    for (const target of ['/api/memory/accounts', '/api/memory', '/api/memory/handoffs?project=app', '/api/memory/pages?project=app', `/api/memory/sessions/${FAKE_SESSION_ID}?project=app`, '/api/memory/sessions/x']) {
       assert.equal(remoteRouteFor('GET', target), null, target);
     }
   });
@@ -132,7 +132,7 @@ describe('#735/AC-3 the routes are local: the gate, the remote credential and th
       const reads = fakeReads();
       current = reads.memory;
       const issued = await f.mint();
-      for (const target of ['/api/memory', '/api/memory/handoffs?project=app', '/api/memory/pages?project=app', `/api/memory/sessions/${FAKE_SESSION_ID}?project=app`]) {
+      for (const target of ['/api/memory/accounts', '/api/memory', '/api/memory/handoffs?project=app', '/api/memory/pages?project=app', `/api/memory/sessions/${FAKE_SESSION_ID}?project=app`]) {
         const r = await f.signed(issued, 'GET', target);
         assert.equal(r.status, 403, target);
         assert.equal(r.json?.error, 'Rota fora da lista liberada à credencial remota.', target);
