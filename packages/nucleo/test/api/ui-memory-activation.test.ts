@@ -25,6 +25,7 @@ function harness(options: HarnessOptions = {}) {
   const reads: string[] = [], writes: { route: string; body: ActivationBody }[] = [];
   const ctx = { signal: abort.signal, onChange() {}, read: async (route: string) => {
     reads.push(route);
+    if (route === '/api/memory/accounts') return { accounts: [] };
     if (route === '/api/memory') return { state: options.status ?? 'stopped' };
     if (route === '/api/tools') return { jobs: options.jobs ?? { current: null, queue: [], recent: [] } };
     if (options.readPlan) return options.readPlan(route);
@@ -82,7 +83,7 @@ test('no registry accounts has an update action and no confirmation', async () =
   assert.equal(h.find('[data-memory-confirm]').hasAttribute('disabled'), true);
 });
 test('running and unavailable states never offer activation or a per-account uninstall', async () => {
-  for (const status of ['running', 'unavailable']) { const h = harness({ status }); await tick(); assert.equal(h.find('[data-memory-open]'), null); assert.match(texto(h.card), /desligamento individual.*indisponível/); assert.equal(h.writes.length, 0); h.abort.abort(); h.card.remove(); }
+  for (const status of ['running', 'unavailable']) { const h = harness({ status }); await tick(); assert.equal(h.find('[data-memory-open]'), null); assert.match(texto(h.card), /não confirma uma ligação/); assert.equal(h.writes.length, 0); h.abort.abort(); h.card.remove(); }
 });
 test('closing and reopening ignores the old request; closing restores focus', async () => {
   let resolve: (v: unknown) => void = () => {}; let n = 0;

@@ -19,6 +19,7 @@ import type { MemoryReadFailure } from '../memory/memory.ts';
 import type { ToolJob } from '../tools/executor.ts';
 import { ACKNOWLEDGMENT_FIELD, ACKNOWLEDGMENT_TEXT, consentText, keepsText, noticesOf, NOT_OFFERED_TEXT } from './memory-actions-text.ts';
 
+const MEMORY_ACCOUNTS_ROUTE = '/api/memory/accounts';
 export const MEMORY_PLAN_ROUTE = '/api/memory/plan';
 const MEMORY_ACTIONS_PREFIX = '/api/memory/actions/';
 const ACTION_ROUTE = new RegExp(`^/api/memory/actions/(${MEMORY_ACTIONS.join('|')})$`);
@@ -36,7 +37,7 @@ export interface MemoryActionsRouteOptions {
 }
 
 export function isMemoryActionsRoute(pathname: string): boolean {
-  return pathname === MEMORY_PLAN_ROUTE || pathname.startsWith(MEMORY_ACTIONS_PREFIX);
+  return pathname === MEMORY_ACCOUNTS_ROUTE || pathname === MEMORY_PLAN_ROUTE || pathname.startsWith(MEMORY_ACTIONS_PREFIX);
 }
 
 /** Every non-GET request under `/api/memory/actions/` is a memory write and goes through `memoryWriteAllowed` only (#740/AC-6). */
@@ -75,6 +76,7 @@ function planView(plan: MemoryActionPlan): Record<string, unknown> {
         }
       : {}),
     ...(plan.actionId === 'delete-data' ? { deletes: plan.deletes, keeps: keepsText(plan.keeps), acknowledgment: { field: ACKNOWLEDGMENT_FIELD, text: ACKNOWLEDGMENT_TEXT } } : {}),
+    ...(plan.disconnect ? { disconnect: plan.disconnect } : {}),
     notices: noticesOf(plan),
   };
 }
@@ -182,6 +184,10 @@ export function createMemoryActionsRoute({ actions }: MemoryActionsRouteOptions)
   }
 
   return async (req, res, url) => {
+    if (url.pathname === MEMORY_ACCOUNTS_ROUTE) {
+      if (req.method !== 'GET' || url.search) return refuse(res, 400, 'invalid-query', 'consulta inválida');
+      return send(res, 200, { accounts: await actions.accounts() });
+    }
     const path = url.pathname;
     if (path === MEMORY_PLAN_ROUTE) {
       req.resume();

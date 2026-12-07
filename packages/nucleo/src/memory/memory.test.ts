@@ -631,3 +631,15 @@ describe('#737 durable acceptance receipt reads', () => {
     assert.equal(calls.length, 0);
   });
 });
+
+test('#742 scoped preview validates the returned root and refuses the old CLI without leaking output', async () => {
+  const folder = registeredAccountFolder('/fixture/profile', ['/fixture/profile'], () => true)!;
+  const { memory, calls } = moduleWith();
+  const unsupported = memory.disconnectPlanFor(folder); await turn();
+  calls[0]!.child.finish(2, 'unknown command /private/fixture');
+  assert.deepEqual(await unsupported, { ok: false, reason: 'exit' });
+  const mismatch = memory.disconnectPlanFor(folder); await turn();
+  calls[1]!.child.finish(0, JSON.stringify({ schema_version: 1, action: 'disconnect-profile', agent: 'claude-code', scope: { config_dir: '/neighbor' }, status: 'planned', plan_digest: 'a'.repeat(64), operations: [{ path: 'settings.json', kind: 'rewrite' }], completed: [], reason: null, recovery_dir: null }));
+  assert.deepEqual(await mismatch, { ok: false, reason: 'rejected' });
+  await memory.close();
+});

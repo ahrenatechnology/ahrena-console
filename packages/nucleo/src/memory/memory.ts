@@ -6,6 +6,7 @@
  * deactivate, delete) are memory/actions.ts's, on the Tools queue, and serve is nobody's (#740, #719).
  */
 
+import { readDisconnectPlan, type MemoryDisconnectPlan } from './disconnect-plan.ts';
 import { readAcceptanceReceipts, type MemoryAcceptanceReading, type MemoryAcceptanceReceipt } from './acceptance-receipts.ts';
 import { embeddedAiMemoryPath, type RegisteredAccountFolder } from '../tools/embedded-ai-memory.ts';
 import { createMemoryBridge, type MemoryBridgeResult } from './bridge.ts';
@@ -73,6 +74,8 @@ export interface MemoryModule {
   setupPlanLocal(): Promise<MemoryRead<MemorySetupPlanLocal>>;
   /** LOCAL ONLY: the setup plan of one registered Claude account folder, with its local part (config_path); for the local actions route only (#740/AC-1). */
   setupPlanWithLocalFor(folder: RegisteredAccountFolder): Promise<MemoryRead<MemorySetupPlanReading>>;
+  /** Registry-scoped preview, local only; no setup or service access (#742). */
+  disconnectPlanFor(folder: RegisteredAccountFolder): Promise<MemoryRead<MemoryDisconnectPlan>>;
   status(): Promise<MemoryStatusState>;
   /** LOCAL ONLY: data_dir and db_path of a running server; never for MCP, an exporter, the hub or the remote contract (#734/D2). */
   statusLocal(): Promise<MemoryRead<MemoryStatusLocal>>;
@@ -194,6 +197,7 @@ export function createMemoryModule(options: MemoryModuleOptions): MemoryModule {
       const result = await read('setup-plan', readSetupPlan);
       return result.ok ? { ok: true, value: result.value.local } : result;
     },
+    disconnectPlanFor: async (folder) => interpret('disconnect-profile', await runner.runDisconnectPlanFor(folder), stdout => readDisconnectPlan(stdout, folder)),
     setupPlanWithLocalFor: async (folder) => interpret('setup-plan', await runner.runSetupPlanFor(folder), readSetupPlan),
     handoffs: async (project) => {
       const result = await readProject('handoffs', project, readHandoffs, { handoffs: [], local: [] });

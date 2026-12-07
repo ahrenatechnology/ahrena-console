@@ -19,7 +19,7 @@ export const MEMORY_LABELS: Record<MemoryActionId, string> = {
 export const NOT_OFFERED_TEXT: Record<MemoryNotOffered, string> = {
   'no-selection': 'Escolha pelo menos uma conta para ativar a memória.',
   'invalid-selection': 'A seleção não corresponde às contas registradas; confira o novo plano.',
-  'account-selection-unsupported': 'Esta ação não permite selecionar contas. Desativar remove a ligação de todos os agentes e para o serviço compartilhado.',
+  'account-selection-unsupported': 'O desligamento deste perfil não está disponível nesta instalação. Nenhuma desativação global será executada.',
   'no-binary': 'Esta versão do console não traz o ai-memory.',
   'state-unknown': 'Não deu para saber se a memória está rodando; tente de novo em instantes.',
   'already-running': 'A memória já está rodando.',
@@ -64,6 +64,10 @@ export function noticesOf(plan: MemoryActionPlan): string[] {
     case 'start':
       return ['Iniciar registra de novo o serviço do ai-memory.'];
     case 'deactivate':
+      if (plan.disconnect) return [
+        `Desligar ${plan.disconnect.account.name} remove apenas a ligação deste perfil. As outras contas, o serviço e os dados existentes são preservados.`,
+        'A mudança vale para novas sessões. Sessões já abertas podem manter o acesso à memória.',
+      ];
       return [
         'Desativar remove a ligação do ai-memory com o Claude Code (hooks, MCP e skills) e o serviço; os dados ficam na pasta, intactos.',
         'Depois de desativar, Iniciar não funciona: é preciso ativar de novo.',

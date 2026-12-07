@@ -209,7 +209,7 @@ describe('#740/AC-5 #719/AC-10 no answer carries a token, and a request carries 
 
 describe('#740/AC-6 the routes are local: the remote credential and the machine parameter', () => {
   test('#740/AC-6 the closed list of the remote credential holds none of the memory action routes', () => {
-    for (const [method, target] of [['GET', '/api/memory/plan?action=activate'], ['POST', '/api/memory/actions/activate'], ['POST', '/api/memory/actions/delete-data']] as const) {
+    for (const [method, target] of [['GET', '/api/memory/accounts'], ['GET', '/api/memory/plan?action=activate'], ['POST', '/api/memory/actions/activate'], ['POST', '/api/memory/actions/delete-data']] as const) {
       assert.equal(remoteRouteFor(method, target), null, `${method} ${target}`);
     }
   });
@@ -232,6 +232,8 @@ describe('#740/AC-6 the routes are local: the remote credential and the machine 
     test('#740/AC-6 When a signed request asks for a plan or confirms an action, Then 403 credential-route and nothing runs', async () => {
       const h = use();
       const issued = await f.mint();
+      const registry = await f.signed(issued, 'GET', '/api/memory/accounts');
+      assert.equal(registry.status, 403);
       const asked = await f.signed(issued, 'GET', '/api/memory/plan?action=activate');
       assert.equal(asked.status, 403);
       assert.equal(asked.json?.error, 'Rota fora da lista liberada à credencial remota.');

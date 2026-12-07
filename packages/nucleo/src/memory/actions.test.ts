@@ -560,3 +560,64 @@ test('#742/AC-1 the digest binds registry labels and selection regardless of req
   assert.equal((await h.actions.act('activate', first.plan.planDigest, false, ids)).kind, 'stale');
   assert.equal(h.sp.calls.length, 0);
 });
+
+describe('#742 scoped disconnect', () => {
+  test('#742 registry listing does not invoke setup or infer wiring', async () => {
+    const h = harness();
+    const accounts = await h.actions.accounts();
+    assert.equal(accounts.length, 2);
+    assert.deepEqual(Object.keys(accounts[0]!).sort(), ['id', 'name']);
+    assert.deepEqual(h.planned, []);
+    assert.equal(h.sp.calls.length, 0);
+  });
+  test('#742 scoped apply uses the upstream digest and never global uninstall or service commands', async () => {
+    let digest = 'a'.repeat(64);
+    const h = harness({ state: { state: 'running' }, disconnectPlanFor: async folder => ({ ok: true, value: { configDir: folder, planDigest: digest, status: 'planned', operationCount: 1 } }) });
+    const id = (await h.actions.accounts())[1]!.id;
+    const preview = await h.actions.plan('deactivate', [id]);
+    assert.equal(preview.kind, 'plan');
+    if (preview.kind !== 'plan') return;
+    assert.equal(preview.plan.startNeedsActivation, false);
+    assert.equal(preview.plan.disconnect?.account.name, ACCOUNT_B);
+    digest = 'b'.repeat(64);
+    assert.equal((await h.actions.act('deactivate', preview.plan.planDigest, false, [id])).kind, 'stale');
+    assert.equal(h.sp.calls.length, 0);
+    const fresh = await h.actions.plan('deactivate', [id]);
+    assert.equal(fresh.kind, 'plan');
+    if (fresh.kind !== 'plan') return;
+    assert.equal((await h.actions.act('deactivate', fresh.plan.planDigest, false, [id])).kind, 'queued');
+    await h.executor.idle('local');
+    assert.equal(h.sp.calls.length, 1);
+    assert.deepEqual(h.sp.calls[0]!.args, ['disconnect-profile', '--agent', 'claude-code', '--config-dir', h.b, '--json', '--apply', '--yes', '--expected-plan-digest', digest]);
+    assert.deepEqual(h.planned, []);
+  });
+  test('#742 invalid selection and unsupported CLI never fall back to global deactivate', async () => {
+    const h = harness({ disconnectPlanFor: async () => ({ ok: false, reason: 'exit' }) });
+    const ids = (await h.actions.accounts()).map(a => a.id);
+    for (const selected of [[], ids, ['f'.repeat(32)], [ids[0]!]]) {
+      assert.equal((await h.actions.plan('deactivate', selected)).kind, 'not-offered');
+      assert.equal((await h.actions.act('deactivate', '0'.repeat(16), false, selected)).kind, 'not-offered');
+    }
+    assert.equal(h.sp.calls.length, 0);
+  });
+});
+
+test('#742 queued disconnect jobs cannot be reused across distinct targets or global deactivate', async () => {
+  const h = harness({ hang: true, disconnectPlanFor: async folder => ({ ok: true, value: { configDir: folder, planDigest: 'a'.repeat(64), status: 'planned', operationCount: 1 } }) });
+  const jobs: string[] = [];
+  for (const { id } of await h.actions.accounts()) {
+    const plan = await h.actions.plan('deactivate', [id]); assert.equal(plan.kind, 'plan');
+    if (plan.kind !== 'plan') continue;
+    const result = await h.actions.act('deactivate', plan.plan.planDigest, false, [id]); assert.equal(result.kind, 'queued');
+    if (result.kind === 'queued') jobs.push(result.job.id);
+  }
+  const globalPlan = await h.actions.plan('deactivate');
+  assert.equal(globalPlan.kind, 'plan');
+  if (globalPlan.kind === 'plan') {
+    const globalResult = await h.actions.act('deactivate', globalPlan.plan.planDigest, false);
+    assert.equal(globalResult.kind, 'queued');
+    if (globalResult.kind === 'queued') jobs.push(globalResult.job.id);
+  }
+  assert.equal(new Set(jobs).size, 3);
+  h.executor.stopAll();
+});
