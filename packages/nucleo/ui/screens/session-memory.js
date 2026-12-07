@@ -1,4 +1,4 @@
-// #737: display only the receipt metadata validated by the core. Never render a handoff body.
+// issue 737: display only the receipt metadata validated by the core. Never render a handoff body.
 import { el } from '../dom.js';
 
 const ACCEPTED_AT = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });

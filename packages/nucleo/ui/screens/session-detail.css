@@ -257,7 +257,7 @@ select.sd-chip.on { color: var(--accent-text); border-color: var(--accent); }
 .sd-machine-notice[hidden] { display: none; }
 @media (max-width: 900px) { .sd-source { padding-left: 0; } }
 
-/* #737: durable receipt metadata, separate from session completion. */
+/* issue 737: durable receipt metadata, separate from session completion. */
 .sd-memory { padding: 16px 20px; margin: 0 0 16px; }
 .sd-memory h2 { font-size: 14px; margin: 0 0 12px; }
 .sd-memory-receipts { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
