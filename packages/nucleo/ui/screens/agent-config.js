@@ -1,3 +1,4 @@
+import { memoryActivation } from './memory-activation.js';
 import { mountCodexConfig } from './codex-config.js';
 import { mountClaudeConfig } from './claude-config.js';
 // The Agent Config screen (#63, wireframes C16 and C17): what Claude Code has configured on this
@@ -178,6 +179,7 @@ export async function mount(area, ctx) {
   let pendingFocus = null;
   /** Only the last `/api/agent-config` read counts: a late response for another project is dropped. */
   let readSeq = 0;
+  let memoryCard = null;
 
   // ---------- Header ----------
   const projectSlot = el('span', { class: 'ac-project' });
@@ -300,7 +302,14 @@ export async function mount(area, ctx) {
     drawProject();
     const parts = [pageHeader, readBanner];
     if (url.tab === 'overview') parts.push(...overview(d));
-    else parts.push(tabs(), url.tab === 'skills' ? skills(d) : simpleList(d, url.tab));
+    else {
+      parts.push(tabs());
+      if (url.tab === 'memory') {
+        memoryCard ??= memoryActivation(ctx);
+        parts.push(memoryCard);
+      }
+      parts.push(url.tab === 'skills' ? skills(d) : simpleList(d, url.tab));
+    }
     area.replaceChildren(...parts.filter(Boolean));
     const next = key ? area.querySelector(`[data-focus="${CSS.escape(key)}"]`) : null;
     if (next && !next.disabled) {
