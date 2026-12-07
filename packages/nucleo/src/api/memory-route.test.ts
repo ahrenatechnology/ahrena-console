@@ -24,6 +24,7 @@ before(async () => {
     recent: (project) => current.recent(project),
     bridgeHandoffsWithLocal: (project) => current.bridgeHandoffsWithLocal(project),
     sessionHandoffsWithLocal: (project, id) => current.sessionHandoffsWithLocal(project, id),
+    sessionAcceptanceReceipts: (id) => current.sessionAcceptanceReceipts(id),
     sessionCaptured: (project, id) => current.sessionCaptured(project, id),
   };
   const route = createMemoryRoute({ memory });

@@ -13,6 +13,7 @@ import { openAction } from '../open-action.js';
 import { create as workflowTab } from './session-detail-workflow.js';
 import { create as decisionsTab } from './session-detail-decisions.js';
 import { createComposeBox } from './session-message.js';
+import { createAcceptedContextPanel } from './session-memory.js';
 import { messageBody } from './chat-text.js';
 import { downNotice, isMachineUnreachable, LOCAL, machineFromQuery, normalizeMachines, readAgeText, REMOTE_REREAD_MS, routeWithMachine, touchesRemotes, withQuery } from '../machine-filter.js';
 import { attentionOf, attentionPill, isBlocked, isIdle, reasonChip, reasonLabel, attentionDot, statusWithoutAttention } from '../attention.js';
@@ -222,6 +223,7 @@ export async function mount(area, ctx) {
       },
     });
   }
+  const acceptedContext = createAcceptedContextPanel(ctx, { sessionId: id, remote: Boolean(remoteId) });
   const top = el('div', { class: 'sd-top' });
   const tabs = el('nav', { class: 'sd-tabs', role: 'tablist', 'aria-label': 'Abas da sessão' });
   const body = el('div', { class: 'sd-body', role: 'tabpanel' });
@@ -262,7 +264,7 @@ export async function mount(area, ctx) {
     try {
       headData = await ctx.read(base);
       ctx.title(headData.session.title);
-      top.replaceChildren(...drawTop(headData, refreshAll, ctx.write, remoteId ? sourceLine : null));
+      top.replaceChildren(...drawTop(headData, refreshExplicitly, ctx.write, remoteId ? sourceLine : null));
       drawSource();
       drawTabs();
       return true;
@@ -281,7 +283,7 @@ export async function mount(area, ctx) {
         );
       } else {
         top.querySelector('.error-band')?.remove();
-        top.append(errorBand({ title: 'Não deu para atualizar.', text: e.message, action: { label: 'Tentar de novo', onClick: refreshAll } }));
+        top.append(errorBand({ title: 'Não deu para atualizar.', text: e.message, action: { label: 'Tentar de novo', onClick: refreshExplicitly } }));
       }
       return false;
     }
@@ -292,16 +294,22 @@ export async function mount(area, ctx) {
     if (!(remoteId && down)) area.replaceChildren(loading({ label: 'Carregando a sessão' }));
     if (!(await readHead())) return;
     tab ??= attentionOf(headData.session.attention) ? 'conversation' : 'agents';
-    area.replaceChildren(noticeSlot, top, tabs, body);
+    area.replaceChildren(noticeSlot, top, acceptedContext.node, tabs, body);
     drawTabs();
     body.replaceChildren(loading({ label: 'Carregando', blocks: 2 }));
     tabScreens[tab].show(body);
+    await acceptedContext.refresh();
   }
 
   async function refreshAll() {
     if (!headData) return first();
     await readHead();
     tabScreens[tab].refresh();
+  }
+
+  async function refreshExplicitly() {
+    await refreshAll();
+    await acceptedContext.refresh();
   }
 
   // Ao vivo: a mudança desta sessão relê o topo e a aba aberta, juntando as que chegam perto.
@@ -311,7 +319,7 @@ export async function mount(area, ctx) {
     clearTimeout(wait);
     wait = setTimeout(refreshAll, 400);
   });
-  ctx.onRestart(refreshAll);
+  ctx.onRestart(refreshExplicitly);
 
   // A remote session changes nothing on this core's `/api/changes`: re-read now and then, and soon after
   // a machine goes down or comes back; the age of the read ticks every second.
@@ -327,6 +335,7 @@ export async function mount(area, ctx) {
     });
   }
   const stop = () => {
+    acceptedContext.dispose();
     clearTimeout(wait);
     clearInterval(background);
     clearInterval(ticker);

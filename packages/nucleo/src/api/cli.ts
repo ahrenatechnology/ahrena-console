@@ -812,7 +812,7 @@ const docker =
     : null;
 // The embedded ai-memory's read routes (#735): local and read only, over the module of #727, which uses ai-memory's default data folder, the one `setup` writes to (no `--data-dir`). Not in --demo, where there is no real server to read.
 const memoryModule = demo ? null : createMemoryModule({ log });
-const memory = memoryModule ? createMemoryRoute({ memory: memoryModule }) : null;
+const memory = memoryModule ? createMemoryRoute({ memory: memoryModule, storage }) : null;
 // The memory actions (#740): activate, stop, start, deactivate and delete data, on the Tools executor's queue, behind their own strict gate, local only. The account folders are the registry's (the profiles'), never a request's. Not in --demo.
 const memoryActions =
   memoryModule && toolsExecutor && profiles

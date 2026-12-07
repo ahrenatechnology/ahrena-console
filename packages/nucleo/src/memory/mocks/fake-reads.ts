@@ -1,12 +1,14 @@
 // A fake of the memory module's reads for the route tests: real shapes from the readers, a record of every call, no process (#735).
 
 import { readBridgeHandoffs, type MemoryBridgeHandoffsReading } from '../bridge-readers.ts';
+import type { MemoryAcceptanceReading } from '../acceptance-receipts.ts';
 import type { MemoryRead, MemoryStatusState, MemoryStatusWithLocalState } from '../memory.ts';
 import { readRecent, readStatus, type MemoryRecentPage, type MemoryStatusReading } from '../readers.ts';
 import { bridgeHandoffsFixture, recentFixture, statusFixture } from './fixtures.ts';
 
 /** What the routes read from the module; the route file declares the same list as `MemoryReads` (#735). */
 export interface FakeReads {
+  sessionAcceptanceReceipts(sessionId: string): Promise<MemoryAcceptanceReading>;
   status(): Promise<MemoryStatusState>;
   statusWithLocal(): Promise<MemoryStatusWithLocalState>;
   recent(project: string): Promise<MemoryRead<MemoryRecentPage[]>>;
@@ -28,6 +30,7 @@ export function fakeReads(over: Partial<FakeReads> = {}): { memory: FakeReads; c
   const reading = statusReading();
   const handoffs = readBridgeHandoffs(JSON.stringify({ handoffs: bridgeHandoffsFixture() }));
   const memory: FakeReads = {
+    sessionAcceptanceReceipts: async (id) => (calls.push(`sessionAcceptanceReceipts:${id}`), { status: 'unsupported' }),
     status: async () => (calls.push('status'), { state: 'running', status: reading.status }),
     statusWithLocal: async () => (calls.push('statusWithLocal'), { state: 'running', status: reading.status, local: reading.local }),
     recent: async (project) => (calls.push(`recent:${project}`), { ok: true, value: readRecent(JSON.stringify(recentFixture())) }),
