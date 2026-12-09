@@ -128,7 +128,8 @@ describe('HTTP receiver', () => {
     });
     assert.equal((await post(receiver.url, HOOK_PAYLOADS.Stop)).status, 202);
     assert.equal((await store.listEvents('sess-hooks-1')).items.length, 1);
-    assert.match(logs.join('\n'), /máquina de estados quebrou/);
+    assert.match(logs.join('\n'), /reason=callback_failed/);
+    assert.doesNotMatch(logs.join('\n'), /máquina de estados quebrou/);
   });
 
   test('rejects what is not a hook', async () => {
