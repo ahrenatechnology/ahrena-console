@@ -32,6 +32,7 @@ export type MemoryGlobalCommand = 'version' | 'setup-plan' | 'status';
 export type MemoryProjectCommand = 'handoffs' | 'recent';
 /** The commands the core may run on the embedded binary, each with a fixed argv (#727, #733). */
 export type MemoryCommand = MemoryGlobalCommand | MemoryProjectCommand;
+type RunnerCommand = MemoryCommand | 'disconnect-profile';
 
 // The optional `--data-dir` (tests only, #735) comes first, then the command (#727).
 const GLOBAL_ARGS: Record<MemoryGlobalCommand, readonly string[]> = {
@@ -100,6 +101,8 @@ export interface MemoryRunner {
   run(command: MemoryProjectCommand, project: string): Promise<MemoryRunResult>;
   /** `setup --plan --json --agent claude-code` for one registered account folder: the only run that adds `CLAUDE_CONFIG_DIR` to the env (#740/AC-1, #740/AC-7). */
   runSetupPlanFor(folder: RegisteredAccountFolder): Promise<MemoryRunResult>;
+  /** Scoped, read-only capability preview; the folder is registry-owned (#742). */
+  runDisconnectPlanFor(folder: RegisteredAccountFolder): Promise<MemoryRunResult>;
   /** Refuses queued and future calls and ends the running group; resolves when the queue is empty (#727). */
   close(): Promise<void>;
 }
@@ -130,11 +133,11 @@ export function createMemoryRunner(options: MemoryRunnerOptions): MemoryRunner {
   let closing = false;
   let stopRunning: (() => void) | null = null;
 
-  function execute(binary: string, command: MemoryCommand, args: readonly string[], notFoundText: string | null, env: NodeJS.ProcessEnv): Promise<MemoryRunResult> {
+  function execute(binary: string, command: RunnerCommand, args: readonly string[], notFoundText: string | null, env: NodeJS.ProcessEnv): Promise<MemoryRunResult> {
     return new Promise((resolve) => {
       let child: ChildProcess;
       try {
-        child = spawn(binary, [...dataDirArgs, ...args], {
+        child = spawn(binary, [...(command === 'disconnect-profile' ? [] : dataDirArgs), ...args], {
           shell: false,
           detached: true,
           stdio: ['ignore', 'pipe', 'pipe'],
@@ -204,7 +207,7 @@ export function createMemoryRunner(options: MemoryRunnerOptions): MemoryRunner {
   }
 
   /** Queues one run behind the others; the env is the child's, decided by the caller (#727, #740). */
-  function queued(binary: string, command: MemoryCommand, args: readonly string[], notFoundText: string | null, env: NodeJS.ProcessEnv): Promise<MemoryRunResult> {
+  function queued(binary: string, command: RunnerCommand, args: readonly string[], notFoundText: string | null, env: NodeJS.ProcessEnv): Promise<MemoryRunResult> {
     const result = tail.then((): Promise<MemoryRunResult> => (closing ? Promise.resolve(CLOSED) : execute(binary, command, args, notFoundText, env)));
     tail = result.catch(() => undefined);
     return result;
@@ -227,6 +230,11 @@ export function createMemoryRunner(options: MemoryRunnerOptions): MemoryRunner {
       if (binaryPath === null) return Promise.resolve({ kind: 'unavailable' });
       if (closing) return Promise.resolve(CLOSED);
       return queued(binaryPath, 'setup-plan', GLOBAL_ARGS['setup-plan'], null, embeddedAiMemoryEnv(options.env, folder));
+    },
+    runDisconnectPlanFor(folder: RegisteredAccountFolder): Promise<MemoryRunResult> {
+      if (binaryPath === null) return Promise.resolve({ kind: 'unavailable' });
+      if (closing) return Promise.resolve(CLOSED);
+      return queued(binaryPath, 'disconnect-profile', ['disconnect-profile', '--agent', 'claude-code', '--config-dir', folder, '--json'], null, childEnv);
     },
     async close() {
       closing = true;

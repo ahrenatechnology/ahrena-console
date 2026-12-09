@@ -4326,8 +4326,8 @@
         "tags": [
           "Tools"
         ],
-        "summary": "Verificar conex\u00f5es: checks the MCP connections",
-        "description": "Verificar conex\u00f5es: checks the MCP connections.",
+        "summary": "Verificar conexões: checks the MCP connections",
+        "description": "Verificar conexões: checks the MCP connections.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6262,7 +6262,7 @@
             "required": false,
             "style": "form",
             "explode": false,
-            "description": "Activate only: comma-separated opaque registered folder ids from the plan. Omitted selects all; empty selects none and is refused. Other actions refuse selection. Selection refusals use the existing rejected reason and specific pt-BR error text. IDs never identify an organization or accept a filesystem path.",
+            "description": "Activate: omitted selects all registered folders. Deactivate: exactly one explicit id requests scoped disconnect; omission retains whole-installation deactivate. Empty, unknown, multiple scoped ids and unsupported scoped CLI are refused without global fallback. IDs come only from the registry, never paths or ownership inference.",
             "schema": {
               "type": "array",
               "maxItems": 64,
@@ -6388,7 +6388,7 @@
                       "type": "string",
                       "pattern": "^[0-9a-f]{32}$"
                     },
-                    "description": "Activate only. Confirm with the same ids used to build the plan. Omitted selects all; [] is refused. The rebuilt digest binds the registry and selection."
+                    "description": "Same registered ids used to preview. Activate selects one or more; scoped deactivate requires exactly one. Omission on deactivate means global deactivate. Scoped capability and upstream content digest are freshly checked; unsupported never falls back globally."
                   }
                 }
               }
@@ -6582,6 +6582,63 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/memory/accounts": {
+      "get": {
+        "operationId": "getMemoryRegisteredAccounts",
+        "tags": [
+          "Memory"
+        ],
+        "summary": "Registered profile identities for local memory actions",
+        "description": "Local-only registry projection. Does not probe setup, wiring, data or service and does not claim connectivity or ownership. Query parameters are refused.",
+        "responses": {
+          "200": {
+            "description": "Registered profile labels and opaque ids",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "accounts"
+                  ],
+                  "properties": {
+                    "accounts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "id",
+                          "name"
+                        ],
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{32}$"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query"
+          },
+          "403": {
+            "description": "Local access required"
+          },
+          "503": {
+            "description": "Memory unavailable"
           }
         }
       }
@@ -8870,6 +8927,46 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "disconnect": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "account",
+              "status",
+              "operationCount"
+            ],
+            "description": "Present only on a scoped deactivate plan, validated through the embedded CLI protocol. No current-session revocation or owner isolation is implied.",
+            "properties": {
+              "account": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{32}$"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "planned",
+                  "noop"
+                ]
+              },
+              "operationCount": {
+                "type": "integer",
+                "minimum": 0
+              }
             }
           }
         }

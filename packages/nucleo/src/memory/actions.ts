@@ -14,6 +14,7 @@ import { basename, isAbsolute, join } from 'node:path';
 import { embeddedAiMemoryEnv, registeredAccountFolder, type RegisteredAccountFolder } from '../tools/embedded-ai-memory.ts';
 import type { EnqueueResult, JobSpec, StepRun, ToolJob } from '../tools/executor.ts';
 import type { MemoryRead, MemoryReadFailure, MemoryStatusState } from './memory.ts';
+import type { MemoryDisconnectPlan } from './disconnect-plan.ts';
 import type { MemorySetupPlan, MemorySetupPlanReading } from './readers.ts';
 
 export const MEMORY_ACTIONS = ['activate', 'stop', 'start', 'deactivate', 'delete-data'] as const;
@@ -63,6 +64,8 @@ export interface MemoryActionPlan {
   needsAcknowledgment: boolean;
   /** Deactivate: starting needs a new activation afterwards (#740). */
   startNeedsActivation: boolean;
+  /** Scoped preview only; absence retains the whole-installation action (#742). */
+  disconnect?: { account: { id: string; name: string }; status: 'planned' | 'noop'; operationCount: number };
 }
 
 export type MemoryPlanResult = { kind: 'plan'; plan: MemoryActionPlan } | { kind: 'not-offered'; reason: MemoryNotOffered } | { kind: 'unreadable'; reason: MemoryReadFailure };
@@ -82,7 +85,7 @@ export interface MemoryActionFiles {
 }
 
 export interface MemoryActionsOptions {
-  memory: { status(): Promise<MemoryStatusState>; setupPlanWithLocalFor(folder: RegisteredAccountFolder): Promise<MemoryRead<MemorySetupPlanReading>> };
+  memory: { status(): Promise<MemoryStatusState>; setupPlanWithLocalFor(folder: RegisteredAccountFolder): Promise<MemoryRead<MemorySetupPlanReading>>; disconnectPlanFor?(folder: RegisteredAccountFolder): Promise<MemoryRead<MemoryDisconnectPlan>> };
   queue: { enqueue(machine: string, spec: JobSpec): EnqueueResult };
   /** The embedded binary's absolute path, or null when this core has none (#725). */
   binaryPath: string | null;
@@ -105,6 +108,8 @@ export interface MemoryActionsOptions {
 }
 
 export interface MemoryActions {
+  /** Registry provenance only, never a claim about installed wiring (#742). */
+  accounts(): Promise<{ id: string; name: string }[]>;
   plan(actionId: MemoryActionId, accountIds?: readonly string[]): Promise<MemoryPlanResult>;
   /** Rebuilds the plan from a fresh read; only a plan whose digest is `planDigest` is queued (#740/AC-1). */
   act(actionId: MemoryActionId, planDigest: string, acknowledged: boolean, accountIds?: readonly string[]): Promise<MemoryActResult>;
@@ -206,7 +211,7 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
   }
 
   function finish(actionId: MemoryActionId, steps: Step[], extra: Partial<MemoryActionPlan> = {}): Built {
-    const identity = JSON.stringify({ actionId, steps: steps.map((step) => [step.display, step.run, step.account]), timeoutSeconds: STEP_TIMEOUT_SECONDS, accounts: extra.accounts?.map(({ id, name, dir, selected }) => ({ id, name, dir, selected })) });
+    const identity = JSON.stringify({ actionId, steps: steps.map((step) => [step.display, step.run, step.account]), timeoutSeconds: STEP_TIMEOUT_SECONDS, disconnect: extra.disconnect, accounts: extra.accounts?.map(({ id, name, dir, selected }) => ({ id, name, dir, selected })) });
     const plan: MemoryActionPlan = {
       actionId,
       label: options.labels[actionId],
@@ -281,6 +286,21 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
     return { kind: 'built', built: finish('deactivate', steps, { startNeedsActivation: true }) };
   }
 
+  /** Scoped deactivate uses only the capability-bearing upstream preview, never global uninstall (#742). */
+  async function disconnect(accountIds: readonly string[]): Promise<Building> {
+    if (accountIds.length !== 1) return { kind: 'not-offered', reason: 'invalid-selection' };
+    const registered = await registeredAccounts();
+    const target = registered.find(({ folder }) => selectionId(folder) === accountIds[0]);
+    if (!target) return { kind: 'not-offered', reason: 'invalid-selection' };
+    if (binaryPath === null || !options.memory.disconnectPlanFor) return { kind: 'not-offered', reason: 'account-selection-unsupported' };
+    const preview = await options.memory.disconnectPlanFor(target.folder);
+    if (!preview.ok) return { kind: 'not-offered', reason: 'account-selection-unsupported' };
+    const { planDigest, status, operationCount } = preview.value;
+    const args = ['disconnect-profile', '--agent', 'claude-code', '--config-dir', target.folder, '--json', '--apply', '--yes', '--expected-plan-digest', planDigest];
+    const step: Step = { display: [SHOWN, 'disconnect-profile', '--agent', 'claude-code', '--apply', '--yes'], account: null, accountName: target.name, run: { kind: 'command', argv: [binaryPath, ...args], folder: null } };
+    return { kind: 'built', built: finish('deactivate', [step], { label: 'Desligar deste perfil', disconnect: { account: { id: selectionId(target.folder), name: target.name }, status, operationCount } }) };
+  }
+
   async function launchd(actionId: 'stop' | 'start'): Promise<Building> {
     const domain = userDomain();
     if (domain === null) return { kind: 'not-offered', reason: 'unsupported-platform' };
@@ -299,6 +319,7 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
   }
 
   async function build(actionId: MemoryActionId, accountIds?: readonly string[]): Promise<Building> {
+    if (actionId === 'deactivate' && accountIds !== undefined) return disconnect(accountIds);
     // Upstream uninstall sweeps global wiring and stops the shared service, even with CLAUDE_CONFIG_DIR (#742/AC-2).
     if (accountIds !== undefined && actionId !== 'activate') return { kind: 'not-offered', reason: 'account-selection-unsupported' };
     const reason = await offering(actionId);
@@ -327,6 +348,7 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
   }
 
   return {
+    async accounts() { return (await registeredAccounts()).map(({ folder, name }) => ({ id: selectionId(folder), name })); },
     async plan(actionId, accountIds) {
       const result = await build(actionId, accountIds);
       return result.kind === 'built' ? { kind: 'plan', plan: result.built.plan } : result;
@@ -346,7 +368,7 @@ export function createMemoryActions(options: MemoryActionsOptions): MemoryAction
         quiet: true,
         timeoutSeconds: plan.timeoutSeconds,
         targetVersion: null,
-        key: `${TOOL_ID} ${actionId}`,
+        key: `${TOOL_ID} ${actionId}${plan.disconnect ? ` ${plan.disconnect.account.id} ${plan.planDigest}` : ''}`,
       });
       options.log?.(`memory: ${actionId} queued (job ${queued.job.id})`);
       return queued;

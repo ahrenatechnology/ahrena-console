@@ -26,6 +26,8 @@ const planJson = (data: string): string =>
 const INIT_CONFIG = '# embedding_provider = "local"\n\n[auth]\nenabled = false\n';
 
 export interface Setup {
+  /** Inject the scoped preview without touching a real profile (#742). */
+  disconnectPlanFor?: import('../actions.ts').MemoryActionsOptions['memory']['disconnectPlanFor'];
   state?: MemoryStatusState;
   folders?: (a: string, b: string) => string[];
   /** The registry as the core reads it, with each account's name (#740). */
@@ -91,6 +93,7 @@ export function harness(o: Setup = {}): Harness {
   const actions = createMemoryActions({
     memory: {
       status: async () => state.current,
+      ...(o.disconnectPlanFor ? { disconnectPlanFor: o.disconnectPlanFor } : {}),
       setupPlanWithLocalFor: async (folder) => (planned.push(folder), { ok: true, value: readSetupPlan(planJson(data)) }),
     },
     queue: executor,

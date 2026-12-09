@@ -550,3 +550,17 @@ describe('#740/AC-1 #740/AC-7 the setup plan of one registered account folder', 
     assert.equal(calls.length, 0);
   });
 });
+
+test('#742 scoped preview uses closed argv with registry folder, no data dir, inherited profile or credentials', async () => {
+  const folder = registeredAccountFolder('/fixture/profile', ['/fixture/profile'], () => true)!;
+  const { runner, calls } = runnerWith({ env: { HOME: '/fixture', CLAUDE_CONFIG_DIR: '/neighbor', AI_MEMORY_AUTH_TOKEN: 'fake' } });
+  const pending = runner.runDisconnectPlanFor(folder); await turn();
+  const call = calls[0]!;
+  assert.deepEqual(call.args, ['disconnect-profile', '--agent', 'claude-code', '--config-dir', folder, '--json']);
+  assert.equal(call.options.shell, false);
+  assert.equal(call.options.env?.CLAUDE_CONFIG_DIR, undefined);
+  assert.equal(call.options.env?.AI_MEMORY_AUTH_TOKEN, undefined);
+  call.child.finish(2, 'unknown command');
+  assert.deepEqual(await pending, { kind: 'exit', code: 2 });
+  await runner.close();
+});

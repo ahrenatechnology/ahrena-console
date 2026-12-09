@@ -1,9 +1,10 @@
+import { memoryDisconnect } from './memory-disconnect.js';
 import { el, icon } from '../dom.js';
 
 const PLAN = '/api/memory/plan?action=activate';
 const ID = /^[0-9a-f]{32}$/;
 const DIGEST = /^[0-9a-f]{16}$/;
-const INDIVIDUAL_UNAVAILABLE = 'O desligamento individual de contas está indisponível: ainda não há suporte seguro para preservar as outras contas e o serviço compartilhado.';
+const INDIVIDUAL_UNAVAILABLE = 'Para remover uma ligação anterior, revise o desligamento na lista de perfis registrados.';
 const STATUS = {
   loading: 'Lendo o estado da memória…',
   stopped: 'A memória está parada. Revise as contas e o plano antes de ativar.',
@@ -31,6 +32,7 @@ export function memoryActivation(ctx) {
     document.head.append(styleLink);
   }
   const alive = () => !ctx.signal.aborted;
+  const disconnect = memoryDisconnect(ctx);
 
   function paint() {
     if (!alive()) return;
@@ -41,7 +43,7 @@ export function memoryActivation(ctx) {
       el('p', { role: 'status' }, STATUS[status]),
       status === 'stopped' && !job && !submissionPending && !submissionUnknown ? button('Ativar a memória', open, { 'data-memory-open': '', class: 'btn filled' }) : button('Atualizar estado', refresh, { 'data-memory-refresh': '' }),
       jobNotice ? el('p', { role: 'status', class: 'ma-notice' }, jobNotice) : null,
-      el('p', { class: 'ma-unavailable' }, INDIVIDUAL_UNAVAILABLE),
+      disconnect,
     ].filter(Boolean));
     if (active !== null) card.querySelector('[data-memory-open]')?.focus?.();
   }

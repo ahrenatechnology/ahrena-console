@@ -51,6 +51,7 @@ let passedSelection: readonly string[] | undefined;
 let planAnswer: MemoryPlanResult = { kind: 'plan', plan: plan() };
 let actAnswer: MemoryActResult = { kind: 'queued', job: job() };
 const actions: MemoryActions = {
+  accounts: async () => [{ id: 'a'.repeat(32), name: 'Pessoal' }],
   plan: async (id, ids) => (passedSelection = ids, calls.push(`plan ${id}`), planAnswer),
   act: async (id, digest, ack, ids) => (passedSelection = ids, calls.push(`act ${id} ${digest} ${ack}`), actAnswer),
 };
@@ -289,4 +290,20 @@ test('#742 selection refusals retain the existing public rejected reason on plan
       assert.ok((response.body.error as string).length > 10);
     }
   }
+});
+
+test('#742 registered profiles are labels and ids only; queries including machine and paths are refused', async () => {
+  const result = await ask('/api/memory/accounts');
+  assert.equal(result.status, 200);
+  assert.deepEqual(result.body, { accounts: [{ id: 'a'.repeat(32), name: 'Pessoal' }] });
+  assert.deepEqual(calls, []);
+  for (const query of ['?machine=remote', '?configDir=/tmp/profile']) assert.equal((await ask(`/api/memory/accounts${query}`)).status, 400);
+});
+test('#742 scoped deactivate projection names the target and preserves service semantics', async () => {
+  planAnswer = { kind: 'plan', plan: plan({ actionId: 'deactivate', disconnect: { account: { id: 'a'.repeat(32), name: 'Pessoal' }, status: 'planned', operationCount: 2 } }) };
+  const result = await ask(`/api/memory/plan?action=deactivate&accountIds=${'a'.repeat(32)}`);
+  assert.equal(result.status, 200);
+  assert.match(result.text, /novas sessões/);
+  assert.doesNotMatch(result.text, /Iniciar não funciona/);
+  assert.equal(result.text.includes('/Users/'), false);
 });
